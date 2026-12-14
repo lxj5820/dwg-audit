@@ -1638,6 +1638,123 @@ def test_ov_1_governance_and_loading():
 
 
 # --------------------------------------------------------------------------
+# 用例 21b（OV-1b）：顶层未知键拒载与可选元字段类型校验（ceb5f66 回归）
+# --------------------------------------------------------------------------
+@case
+def test_ov_1b_top_keys_and_optional_meta():
+    """OV-1b 顶层未知键（含 enable 误拼）Fail-Closed 单文件拒载 + 可选元字段 ticket/$comment/$schema 类型校验。"""
+    d = workdir("ov1b-top-keys")
+    ov_dir = os.path.join(d, "overrides")
+    os.makedirs(ov_dir, exist_ok=True)
+
+    # 1. 同目录合法对照规则（命中 客户甲，E1=50），用于验证非法单文件不阻断同目录其余合法规则
+    _write_json(os.path.join(ov_dir, "01_valid_base.json"),
+                _ov_rule("OVR-TOP-VALID", scope={"customer": ["客户甲"]},
+                         rules={"E1": {"min_text_height": 50}}))
+
+    # 2. 可选元字段合法正例：ticket / $comment / $schema 均为合法字符串 → 正常通过加载
+    meta_str = _ov_rule("OVR-META-STR", scope={"project": ["示例楼盘A"]},
+                        rules={"E1": {"min_text_height": 50}})
+    meta_str.update({
+        "ticket": "T-1001",
+        "$comment": "测试说明",
+        "$schema": "./_schema.json",
+    })
+    _write_json(os.path.join(ov_dir, "02_meta_str.json"), meta_str)
+
+    # 3. 可选元字段合法正例：ticket / $comment / $schema 均为 null → 正常通过加载
+    meta_null = _ov_rule("OVR-META-NULL", scope={"customer": ["客户乙"]},
+                         rules={"E1": {"min_text_height": 50}})
+    meta_null.update({
+        "ticket": None,
+        "$comment": None,
+        "$schema": None,
+    })
+    _write_json(os.path.join(ov_dir, "03_meta_null.json"), meta_null)
+
+    # 4. 顶层误拼 "enable": false（未写 enabled）→ 必须单文件拒载（unknown_top_key），绝不可静默按默认 enabled=true 生效
+    typo_enable = _ov_rule("OVR-TYPO-ENABLE", scope={"customer": ["客户甲"]},
+                           rules={"E1": {"min_text_height": 45}})
+    typo_enable.pop("enabled", None)
+    typo_enable["enable"] = False
+    _write_json(os.path.join(ov_dir, "10_typo_enable.json"), typo_enable)
+
+    # 5. 顶层任意未知键 "unknown_top_key": 1 → 单文件拒载（unknown_top_key）
+    unk_top = _ov_rule("OVR-UNK-TOP", scope={"customer": ["客户甲"]},
+                       rules={"E1": {"min_text_height": 45}})
+    unk_top["unknown_top_key"] = 1
+    _write_json(os.path.join(ov_dir, "11_unknown_top.json"), unk_top)
+
+    # 6. 可选元字段非字符串非法值：逐一覆盖 ticket / $comment / $schema
+    bad_ticket = _ov_rule("OVR-BAD-TICKET", scope={"customer": ["客户甲"]})
+    bad_ticket["ticket"] = 123
+    _write_json(os.path.join(ov_dir, "12_bad_ticket.json"), bad_ticket)
+
+    bad_comment = _ov_rule("OVR-BAD-COMMENT", scope={"customer": ["客户甲"]})
+    bad_comment["$comment"] = ["x"]
+    _write_json(os.path.join(ov_dir, "13_bad_comment.json"), bad_comment)
+
+    bad_schema = _ov_rule("OVR-BAD-SCHEMA-OPT", scope={"customer": ["客户甲"]})
+    bad_schema["$schema"] = True
+    _write_json(os.path.join(ov_dir, "14_bad_schema.json"), bad_schema)
+
+    cands, diags = overrides.load_overrides(
+        overrides_dir=ov_dir, as_of="2026-03-15", warn_stdout=False
+    )
+    cand_ids = [c["id"] for c in cands]
+    by_file = {dg["file"]: dg for dg in diags}
+
+    check(set(cand_ids) == {"OVR-TOP-VALID", "OVR-META-STR", "OVR-META-NULL"} and len(cand_ids) == 3,
+          "OV-1b 仅合法基线与合法可选元字段规则（字符串/null）进入 candidates，顶层未知键与非法元字段全拒载",
+          "cand_ids=%r" % (cand_ids,))
+    check("02_meta_str.json" not in by_file,
+          "OV-1b 可选元字段 ticket/$comment/$schema 合法字符串正常通过加载且无错误诊断",
+          "diag=%r" % (by_file.get("02_meta_str.json"),))
+    check("03_meta_null.json" not in by_file,
+          "OV-1b 可选元字段 ticket/$comment/$schema 为 null 正常通过加载且无错误诊断",
+          "diag=%r" % (by_file.get("03_meta_null.json"),))
+
+    invalid_cases = [
+        ("10_typo_enable.json", "unknown_top_key", "enable", '顶层误拼 "enable": false'),
+        ("11_unknown_top.json", "unknown_top_key", "unknown_top_key", '顶层任意未知键 "unknown_top_key": 1'),
+        ("12_bad_ticket.json", "invalid_optional_field", "ticket", "可选元字段 ticket=123 非字符串"),
+        ("13_bad_comment.json", "invalid_optional_field", "$comment", '可选元字段 $comment=["x"] 非字符串'),
+        ("14_bad_schema.json", "invalid_optional_field", "$schema", "可选元字段 $schema=true 非字符串"),
+    ]
+    for fn, exp_code, key_hint, desc in invalid_cases:
+        dg = by_file.get(fn) or {}
+        check(dg.get("status") == "invalid" and dg.get("code") == exp_code
+              and key_hint in (dg.get("message") or ""),
+              "OV-1b 单文件拒载（%s）→ status=invalid / code=%s" % (desc, exp_code),
+              "diag=%r" % (dg,))
+
+    # 7. 端到端验证：误拼 "enable": false（配 E1=45）不得静默生效，且同目录 OVR-TOP-VALID（E1=50）不受阻断
+    doc = _new_frame_doc()
+    msp = doc.modelspace()
+    msp.add_blockref("泛微图框-2026新", (0, 0))
+    _add_tb(msp, "客户姓名", "客户甲", 5400, 3800)
+    _add_tb(msp, "订单编号", "ZD-100001", 5400, 3600)
+    add_text(msp, "字高52合法放行", 1200, 2200, h=52.0)
+    add_text(msp, "字高48不可误放行", 1200, 2000, h=48.0)
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
+    facts, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
+    active_ids = [o["id"] for o in (facts.get("active_overrides") or [])]
+    fact_diags_by_file = {dg.get("file"): dg for dg in (facts.get("override_diagnostics") or [])}
+    check(active_ids == ["OVR-TOP-VALID"]
+          and facts.get("min_text_height") == 50.0
+          and facts.get("small_text_body_count") == 1
+          and facts.get("raw_small_text_body_count") == 2,
+          "OV-1b 端到端：误拼 enable=false 未静默生效（字高 48 仍判小字），同目录合法规则 OVR-TOP-VALID 正常生效",
+          "active=%r min_h=%r small=%r raw_small=%r" % (
+              active_ids, facts.get("min_text_height"),
+              facts.get("small_text_body_count"), facts.get("raw_small_text_body_count")))
+    dg_typo = fact_diags_by_file.get("10_typo_enable.json") or {}
+    check(dg_typo.get("status") == "invalid" and dg_typo.get("code") == "unknown_top_key",
+          "OV-1b 端到端 facts.override_diagnostics 记录误拼 enable=false 的 unknown_top_key 拒载诊断",
+          "diag=%r" % (dg_typo,))
+
+
+# --------------------------------------------------------------------------
 # 用例 22（OV-2）：不可突破黑名单与参数越界 + 运行时底线
 # --------------------------------------------------------------------------
 @case
