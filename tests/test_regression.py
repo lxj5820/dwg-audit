@@ -3932,6 +3932,140 @@ def test_v241_infra_visual_and_check_env():
 
 
 # --------------------------------------------------------------------------
+# 用例 36：v2.4.1 — 普通 TEXT title_block 路径非柜体汇总表名放行与底部固定栏名过滤
+# --------------------------------------------------------------------------
+@case
+def test_v241_plain_text_title_block_cover_and_bottom_filter():
+    """普通 TEXT title_block 路径（无块属性图纸名称）：放行命中 is_cover 的汇总表名，仍过滤全部底部固定栏名。"""
+    import page_analysis as pa
+
+    plain_cover_titles = ["一楼五金汇总表", "全屋颜色表", "现场尺寸图"]
+    bottom_fixed_labels = [
+        "三视图尺寸",
+        "柜体颜色",
+        "柜门颜色",
+        "五金",
+        "收口/见光板颜色",
+        "柜体/柜门岔色",
+        "柜体/柜门合色",
+    ]
+
+    check(all(pa.is_cover(n) is True for n in plain_cover_titles),
+          "V241-6 单元级 is_cover 命中含五金/颜色/尺寸关键字的非柜体汇总表名",
+          "results=%r" % ({n: pa.is_cover(n) for n in plain_cover_titles},))
+    check(all(pa.is_cover(n) is False for n in bottom_fixed_labels),
+          "V241-6 单元级 is_cover 对全部 7 个底部固定栏名均返回 False",
+          "results=%r" % ({n: pa.is_cover(n) for n in bottom_fixed_labels},))
+
+    # 1. 端到端普通 TEXT 路径（不写块属性 attribs['图纸名称']）：DXF -> audit -> page_analysis
+    d1 = workdir("v241-plain-tb-cover")
+    doc = _new_frame_doc(block_name="泛微图框-2026新", marker=None)
+    msp = doc.modelspace()
+    step = PAGE_W + 1000
+    boxes = [(i * step, 0, i * step + PAGE_W, PAGE_H) for i in range(len(plain_cover_titles))]
+
+    for i, title in enumerate(plain_cover_titles):
+        ox = i * step
+        msp.add_blockref("泛微图框-2026新", (ox, 0))
+        _add_tb(msp, "客户姓名", "客户甲", ox + 5400, 3900)
+        _add_tb(msp, "订单号", "ZD-100001", ox + 5400, 3700)
+        _add_tb(msp, "图纸名称", title, ox + 5400, 3500)
+
+    write_pages(d1, boxes)
+    facts1, _ = _analyze_ov(doc, d1, no_overrides=True, as_of="2026-12-14")
+
+    has_attr_title = any(
+        ((fr.get("attribs") or {}).get("图纸名称") or "").strip()
+        for fr in (facts1.get("frames") or [])
+    )
+    tb_titles = {
+        r.get("page"): (r.get("value") or "").strip()
+        for r in (facts1.get("title_block") or [])
+        if r.get("field") == "图纸名称"
+    }
+    check(not has_attr_title and [tb_titles.get(i + 1) for i in range(len(plain_cover_titles))] == plain_cover_titles,
+          "V241-6 确认测试走普通 TEXT title_block 路径（无块属性图纸名称）且抽出全部 3 个汇总表名",
+          "has_attr=%r tb_titles=%r" % (has_attr_title, tb_titles))
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", os.path.join(d1, "facts.json"), d1, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    with open(os.path.join(d1, "cabinets.json"), encoding="utf-8") as fh:
+        cab_doc1 = json.load(fh)
+    with open(os.path.join(d1, "pages_analysis.json"), encoding="utf-8") as fh:
+        pa_pages1 = json.load(fh)
+    with open(os.path.join(d1, "view-integrity.json"), encoding="utf-8") as fh:
+        vi_json1 = json.load(fh)
+
+    cabs1_by_name = {c.get("name"): c for c in (cab_doc1.get("cabinets") or [])}
+    check(all(
+        (cabs1_by_name.get(n) or {}).get("kind") == "cover"
+        and (cabs1_by_name.get(n) or {}).get("judgeable") is False
+        for n in plain_cover_titles
+    ), "V241-6 普通 TEXT 路径「一楼五金汇总表/全屋颜色表/现场尺寸图」均归 kind='cover' 且 judgeable=False",
+       "cabs=%r" % ({n: {k: (cabs1_by_name.get(n) or {}).get(k) for k in ("kind", "judgeable")}
+                     for n in plain_cover_titles},))
+    check((cab_doc1.get("unassigned_pages") or []) == []
+          and (vi_json1.get("unassigned_pages") or []) == [],
+          "V241-6 普通 TEXT 路径 3 类汇总表名均不落入 unassigned_pages",
+          "unassigned=%r" % (cab_doc1.get("unassigned_pages"),))
+    check(all(
+        p.get("cabinet") == plain_cover_titles[p["idx"] - 1]
+        and p.get("cabinet_kind") == "cover"
+        for p in pa_pages1
+    ) and {ec.get("name") for ec in (vi_json1.get("exempt_cover_pages") or [])} == set(plain_cover_titles),
+          "V241-6 pages_analysis 与 view-integrity.exempt_cover_pages 完整记录 3 类普通 TEXT 汇总表页",
+          "pa=%r exempt=%r" % ([(p.get("idx"), p.get("cabinet"), p.get("cabinet_kind")) for p in pa_pages1],
+                               [ec.get("name") for ec in (vi_json1.get("exempt_cover_pages") or [])]))
+
+    # 2. 直接构造 title_block 喂给 page_analysis，验证底部固定栏名在 L384 仍被过滤、不当成图纸名称
+    d2 = workdir("v241-plain-tb-bottom")
+    total_pages = len(bottom_fixed_labels) + 1
+    boxes2 = [(i * step, 0, i * step + PAGE_W, PAGE_H) for i in range(total_pages)]
+    write_pages(d2, boxes2)
+    tb_rows = [
+        {"page": idx + 1, "field": "图纸名称", "value": lbl}
+        for idx, lbl in enumerate(bottom_fixed_labels)
+    ]
+    tb_rows.append({"page": total_pages, "field": "图纸名称", "value": "一楼五金汇总表"})
+    facts2_path = _write_json(os.path.join(d2, "facts.json"), {
+        "texts": [],
+        "title_block": tb_rows,
+        "frames": [],
+        "contact_hits": [],
+    })
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", facts2_path, d2, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    with open(os.path.join(d2, "cabinets.json"), encoding="utf-8") as fh:
+        cab_doc2 = json.load(fh)
+    cabs2 = cab_doc2.get("cabinets") or []
+    unassigned2 = cab_doc2.get("unassigned_pages") or []
+    cab2_names = [c.get("name") for c in cabs2]
+    unassigned2_pages = [u.get("page") for u in unassigned2]
+
+    check(cab2_names == ["一楼五金汇总表"]
+          and cabs2[0].get("kind") == "cover"
+          and cabs2[0].get("judgeable") is False,
+          "V241-6 page_analysis 过滤全部底部固定栏名不当图纸名称，仅保留对照汇总表「一楼五金汇总表」",
+          "cab2_names=%r cabs2=%r" % (cab2_names, cabs2))
+    check(unassigned2_pages == list(range(1, len(bottom_fixed_labels) + 1)),
+          "V241-6 误配为底部固定栏名（三视图尺寸/柜体颜色/柜门颜色/五金/收口/见光板颜色/岔色/合色）的页全部被过滤落入 unassigned_pages",
+          "unassigned_pages=%r" % (unassigned2_pages,))
+
+
+# --------------------------------------------------------------------------
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

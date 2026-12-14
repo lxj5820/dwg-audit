@@ -379,9 +379,14 @@ def main():
         if v == fld or v == "图纸名称":
             continue                      # 栏名被当值，不是柜名
         # 错配防护：值是地址/水印长串、或另一个栏名时，不当柜名，回退启发式标题
+        # v2.4.1：命中 is_cover() 的非柜体汇总表名（如一楼五金汇总表/全屋颜色表/现场尺寸图）先放行，
+        # 底部固定模板栏名均不命中 is_cover()，仍被过滤
         if len(v) > 20 or "@" in v or "【" in v:
             continue
-        if any(k in v for k in ("三视图", "尺寸", "颜色", "五金", "收口", "岔色")):
+        if not is_cover(v) and (
+            _norm_label(v) in BOTTOM_FIXED_LABELS
+            or any(k in v for k in ("三视图", "尺寸", "颜色", "五金", "收口", "岔色"))
+        ):
             continue
         tb_title.setdefault(r.get("page", 0), v)
 
