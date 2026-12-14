@@ -2,7 +2,7 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.3.17
+version: 2.4.0
 updated: 2026-12-14
 author: 薛健
 category: office
@@ -14,7 +14,7 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 
 # DWG 深化图纸验收
 
-> 版本 **2.3.17** · 变更见 `CHANGELOG.md`
+> 版本 **2.4.0** · 变更见 `CHANGELOG.md`
 
 把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
 
@@ -35,7 +35,8 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 ## 依赖（完整包，无需额外下载）
 
 - Python 3.10+，核心包：`ezdxf`、`olefile`、`Pillow`；视觉复核额外需要 `matplotlib`
-  （`pip install -r requirements.txt`，一行装齐；`matplotlib` 在文件里默认注释，需要时取消注释）
+  - 运行流水线（`run_all.py`）与视觉复核（`visual_verify.py`）前会自动体检依赖，缺少时给出友好提示（绝不静默安装）
+  - 环境体检：`python tools/check_env.py --check`；一键安装核心依赖：`python tools/check_env.py --install`（含视觉复核加 `--with-visual`，也可用 `pip install -r requirements.txt`）
 - DWG 转换器**两套都已内置**，零配置：
   - `vendor/cadcraft/cadcraft-cli.exe`（默认引擎，快）
   - `vendor/odacvt/ODAFileConverter.exe`（ODA 27.1.0，天正/浩辰图兜底；**必须整目录保留**，`.dll`/`.tx`/`platforms/`/`imageformats/` 缺一不可）
@@ -44,6 +45,11 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 ## 命令速查
 
 ```bash
+# 环境体检与一键安装依赖（纯标准库；--check 只读不安装，--install 显式安装）
+python tools/check_env.py --check
+python tools/check_env.py --install
+python tools/check_env.py --install --with-visual
+
 # 六步流水线：抽 OLE + 剥离 → 分页矢量 → 叉号检测 → facts.json / facts_summary.json → 归柜 → OLE 位置
 python workflow/run_all.py "<图纸.dwg>" "<工作目录>"
 

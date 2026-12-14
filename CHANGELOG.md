@@ -1,5 +1,20 @@
 # 版本记录
 
+## 2.4.0 — 2026-12-14
+
+Phase 2 里程碑升级：上线 `standards/overrides/` 局部口径覆盖全链路、一线文档与运行前环境体检，同步修复 lite 包打包遗漏：
+
+- **新特性 · `standards/overrides/` 局部口径覆盖全链路**（`tools/overrides.py`、`tools/audit.py`、`tools/page_analysis.py`、`workflow/run_all.py`、`tools/validate_report.py`、`tools/build_html.py`、`standards/overrides/_template.json` 及全套 `standards/`/`output/`/`workflow/` 文档）：
+  - 支持纯 JSON 覆盖规则（`schema: "dwg-audit/override/1"`），默认扫描 `standards/overrides/*.json` 并忽略 `_` 开头模板文件；目录不存在或 `--no-overrides` 时静默走主标准。
+  - 实现 5 维 `scope`（`order_no`+100 / `customer`+40 / `project`+40 / `order_prefix`+20 / `cabinet_keywords`+10，跨维 AND / 同维 OR，严格仅读 `page >= 1` 非作废页与原始文件名）及特异性权重 > `priority` > `effective_from` > `id` 合并优先级。
+  - 硬编码禁止覆盖三条铁律范围边界（原图区/作废页）、R1–R4、R15、评分权重与一票否决闸门；新增顶层键白名单防拼写 Fail-Open、`expires_at` 必填到期自动失效（Fail-Closed，>180 天发 `long_ttl_warning`）与重复 ID 全部拒载。
+  - 保留 `raw_*` 双轨事实与 `active_overrides[]` / `override_diagnostics[]`；`report.json` 新增独立字段 `policy_overrides[]`（与视觉复核 `overrides[]` 严格隔离，遗漏时 `validate_report.py` 报 warning、`--strict` 阻断）；HTML 报告新增琥珀色「特批口径生效」徽标、独立「局部口径覆盖（特批放宽）说明」表格与文末过期命中提示条。
+- **新增 · 面向设计部与审单部的一线文档**（`docs/USER_GUIDE.md`、`docs/FEEDBACK_TEMPLATE.md`）：提供 3 步出报告上手指南、高频退回自查与人工复核清单，以及标准化的误报/漏报反馈工单模板与 4 线运营分流机制。
+- **修复与增强 · lite 包打包遗漏修复 + 启动前环境体检与一键安装提示**（`tools/package_skill.py`、`tools/check_env.py`、`workflow/run_all.py`、`tools/visual_verify.py`）：
+  - `package_skill.py --no-vendor` 保留 `vendor/vendor.json`，使轻量包在首次运行时可真正按需自动下载 `cadcraft`（天正/浩辰图仍需本机 ODA 或完整包）。
+  - 新增纯标准库脚本 `tools/check_env.py`（支持 `--check` / `--json` / `--install` / `--install --with-visual`），并接入 `run_all.py` 与 `visual_verify.py` 启动前自动体检：缺依赖时给出友好提示与一键安装命令，仅显式传 `--install` 时才执行安装。
+- **回归测试基线大幅扩充**（`tests/test_regression.py`）：回归断言由 193 项扩充至 **334 项**（+141 项），全面覆盖 `overrides` 8 类全链路边界、顶层未知键拦截、lite 包打包守门与 `check_env` 依赖检查注入测试。
+
 ## 2.3.17 — 2026-12-14
 
 Phase 1 · Wave 3 代码缺陷修复与口径收严（6 项）：

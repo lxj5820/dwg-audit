@@ -48,7 +48,7 @@ python tools/update_skill.py --check --manifest-url "https://raw.githubuserconte
 
 ```json
 {
-  "version": "2.3.16",
+  "version": "2.4.0",
   "update": {
     "manifest_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json",
     "channel": "stable",
@@ -80,7 +80,7 @@ python tools/update_skill.py --check --manifest-url "https://raw.githubuserconte
 ```bash
 python tools/package_skill.py "<输出目录>"              # 完整包（裸根，含 cadcraft + odacvt，约 200MB）
 python tools/package_skill.py "<输出目录>" --wrapped    # 旧格式：zip 根多一层 dwg-audit/
-python tools/package_skill.py "<输出目录>" --no-vendor  # 轻量包，仅 400KB 级，需自备 cadcraft 或 ODA
+python tools/package_skill.py "<输出目录>" --no-vendor  # 轻量包（400KB 级）：保留 vendor/vendor.json，支持 cadcraft 按需自动下载；天正/浩辰图仍需本机 ODA 或完整包
 ```
 
 2. **发布到 GitHub Releases 并自动回写清单**（默认仓库 `lxj5820/dwg-audit`）：

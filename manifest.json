@@ -1,6 +1,6 @@
 {
   "name": "dwg-audit",
-  "version": "2.3.17",
+  "version": "2.4.0",
   "updated": "2026-12-14",
   "description": "本地版本清单。update_skill.py 用 version 做本地版本基线。update.manifest_url 指向 GitHub 仓库 release/manifest.json（由 tools/publish_release.py 发版时自动回写）；check_on_start=true 表示开工前跑 --check，失败静默跳过。",
   "update": {

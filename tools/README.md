@@ -20,16 +20,17 @@
 | `validate_report.py` | 工作目录 + `[report.json]` + `[--strict]` | 校验 `report.json` 铁律、红线编号、分数一致性、`overrides[]` 与 `policy_overrides[]` 漏报检查 | report.py 自动调 / 单独跑 |
 | `visual_verify.py` | 工作目录 + `--auto`（或页码） | `visual/*.png` + `visual/visual_checks.json`（供多模态复核） | 按需单独跑 |
 | `build_hw_library.py` | 产品明细 xlsx | `standards/hardware-library.json` | 换产品库时 |
+| `check_env.py` | `--check` / `--json` / `--install [--with-visual]` | 纯标准库环境体检（Python 版本、核心/可选依赖、转换器状态）与显式一键安装 | run_all / visual_verify 预检或单独跑 |
 | `fetch_vendor.py` | `--check` / `--force` / `--offline-copy` | 按 `vendor/vendor.json` 补装转换器二进制到 cache | 缺转换器时 |
 | `publish_vendor.py` | 本地二进制 | 生成/更新 `vendor/vendor.json` 清单 | 发版时 |
-| `package_skill.py` | 输出目录 + `[--wrapped]` + `[--no-vendor]` | 可分发 zip + SHA256（默认裸根） | 发版时 |
+| `package_skill.py` | 输出目录 + `[--wrapped]` + `[--no-vendor]` | 可分发 zip + SHA256（默认裸根；`--no-vendor` 仍保留 `vendor/vendor.json`） | 发版时 |
 | `publish_release.py` | `--zip` / `--asset` / `--manifest-only` | 发布 GitHub Release 并回写 `release/manifest.json` | 发版时 |
 | `update_skill.py` | `--check` / `--update` / `--clean-only` | 云端版本检查、原子替换与旧版本目录清理 | 发版后 / 启动检查 |
 
 ## vendor 二进制：内置优先，缺失按需下载
 
 - 完整包里 `vendor/cadcraft/cadcraft-cli.exe` 与 `vendor/odacvt/` 都已内置，`dwg2dxf.find_cadcraft()` / `find_oda()` 直接命中，**不需要联网**。
-- 轻量包（`--no-vendor`）不含二进制：`find_cadcraft()` 会调 `_autofetch_cadcraft()` 按 `vendor/vendor.json` 的 urls 下载到 `~/.workbuddy/cache/dwg-audit/vendor`（sha256 校验后原子替换）。
+- 轻量包（`--no-vendor`）不含二进制，但打包时会**保留 `vendor/vendor.json`**：`find_cadcraft()` 会调 `_autofetch_cadcraft()` 按清单自动下载 `cadcraft` 到 `~/.workbuddy/cache/dwg-audit/vendor`（sha256 校验后原子替换）；天正/浩辰图仍需本机 ODA 或完整包。
 - 关闭自动下载：`DWG_AUDIT_NO_AUTOFETCH=1`。手动补装：`python tools/fetch_vendor.py --offline-copy <文件或目录>`。
 - **`vendor.json` 目前只登记 cadcraft**：ODA 没有云端托管地址，需整目录放在 `vendor/odacvt/` 或用 `ODA_CONVERTER` 指向外部安装。
 
@@ -85,4 +86,5 @@ DWG ──dwg2dxf──> drawing.dxf ──render_pages──> pageN.svg + pages
 ## 2.3.3 新增脚本
 
 - **`tools/validate_report.py`**：校验 `report.json` 是否符合铁律（禁止第 0 页写入、禁用 R8/R11/R12、跳过作废页、五组分数与总分一致、校验 `overrides[]` 与 `policy_overrides[]` 结构并交叉检查生效局部覆盖是否漏报），`workflow/report.py` 默认自动调用。
-- **`tools/visual_verify.py`**：自动筛选存疑页（`--auto`）或按指定页/区域导出高清白底 PNG，输出 `visual/visual_checks.json` 供多模态模型二次视觉复核；支持上层通过 `run(doc, outdir, ...)` 传入已加载 `ezdxf` `doc` 对象免重复解析（依赖 `matplotlib`）。
+- **`tools/visual_verify.py`**：自动筛选存疑页（`--auto`）或按指定页/区域导出高清白底 PNG，输出 `visual/visual_checks.json` 供多模态模型二次视觉复核；支持上层通过 `run(doc, outdir, ...)` 传入已加载 `ezdxf` `doc` 对象免重复解析（依赖 `matplotlib`，缺失时经 `check_env.py` 给出友好安装提示）。
+- **`tools/check_env.py`**：纯标准库实现，检查 Python ≥ 3.10、核心依赖（`ezdxf`/`olefile`/`Pillow`）、可选视觉复核依赖（`matplotlib`）及 `cadcraft`/`ODA` 转换器就绪状态；`run_all.py` 与 `visual_verify.py` 启动前自动预检，绝不静默安装，需用户显式执行 `--install`（或 `--install --with-visual`）才安装。

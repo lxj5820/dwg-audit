@@ -21,7 +21,11 @@
 ## 二、怎么开始用（3 步出报告）
 
 ### 第 1 步：确认已安装 & 保持最新版本
-- 首次使用：获取最新完整包 `dwg-audit-<版本号>.zip`（内置两套 DWG 转换器，**无需另装 CAD 或 ODA**），解压到 WorkBuddy 技能目录（如 `C:\Users\<用户名>\.workbuddy\skills\dwg-audit`）。
+- 首次使用：获取最新完整包 `dwg-audit-<版本号>.zip`（内置两套 DWG 转换器，**无需另装 CAD 或 ODA**），解压到 WorkBuddy 技能目录（如 `C:\Users\<用户名>\.workbuddy\skills\dwg-audit`）。若拿到的是轻量包（lite），首次跑普通图纸会自动按清单下载 `cadcraft`，但处理天正/浩辰图仍建议用完整包或本机安装 ODA。
+- 环境体检与装依赖：跑审图前工具会自动检查核心 Python 依赖，缺少时会给出友好提示；也可随时手动体检或一键安装：
+  - 只读体检：`python tools/check_env.py --check`
+  - 一键装核心依赖：`python tools/check_env.py --install`
+  - 同时装视觉复核依赖（`matplotlib`）：`python tools/check_env.py --install --with-visual`
 - 日常更新：每次开工前工具会自动检查云端是否有新版本：
   - 没有新版：什么都不会提示，直接开始审图；
   - 有新版：只用一句话提示「有新版 X.Y.Z，要更新吗？」——**不会偷偷自动覆盖**，你回复「更新」才会升级，升级失败自动回滚，成功后自动清理旧备份。
@@ -90,6 +94,7 @@
 
 | 常见情况 | 处理方法 |
 |---|---|
+| 首次运行提示缺 Python 依赖或视觉复核报缺 `matplotlib` | 先跑 `python tools/check_env.py --check` 查看缺失项，再执行 `python tools/check_env.py --install`（需要视觉复核高清截图时加 `--with-visual`）一键补齐 |
 | 报告里原图区被判进来了（只有 1 页且覆盖全图） | 分页未识别出图框，请让助手用 `--frames` 手工指定图框坐标重跑，或反馈给我们排查 |
 | 某页疑似信息栏识别错行 / 视图误判 | 请让助手执行**视觉复核**（`visual_verify.py --auto`），系统会导出高清图复核并在报告里留痕 |
 | 提示「误报」或「漏报」 | 按配套的《误报/漏报反馈工单模板》（`docs/FEEDBACK_TEMPLATE.md`）提交给审图落地运营，统一分流给工艺/架构/开发/QA 闭环 |
