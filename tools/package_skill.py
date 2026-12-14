@@ -25,8 +25,9 @@ import zipfile
 SKILL_NAME = "dwg-audit"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode"}
-EXCLUDE_FILES = {"_user_meta.json", "Thumbs.db", ".DS_Store"}
+EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "release"}
+EXCLUDE_FILES = {"_user_meta.json", "Thumbs.db", ".DS_Store", ".gitignore"}
+EXCLUDE_ROOT_FILES = {"README.md"}
 EXCLUDE_EXT = (".pyc", ".pyo", ".bak", ".zip", ".log")
 
 
@@ -52,7 +53,10 @@ def collect(with_vendor=True):
             if fn in EXCLUDE_FILES or fn.lower().endswith(EXCLUDE_EXT):
                 continue
             full = os.path.join(dirpath, fn)
-            files.append((full, os.path.relpath(full, ROOT).replace("\\", "/")))
+            rel = os.path.relpath(full, ROOT).replace("\\", "/")
+            if rel in EXCLUDE_ROOT_FILES:
+                continue
+            files.append((full, rel))
     return sorted(files)
 
 
