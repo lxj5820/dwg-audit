@@ -12,7 +12,7 @@
     · zip 根必须包含 SKILL.md（裸根在其第一层，包装层在其下一层）
     · 不含绝对路径、.. 穿越、符号链接
     · 排除 __pycache__ / *.pyc / *.bak / *.zip / _user_meta.json
-    · --no-vendor 生成轻量包（不含 vendor/ 下全部转换器，约 200MB → 400KB）
+    · --no-vendor 生成轻量包（排除 vendor/ 下全部转换器与子目录，仅保留 vendor/vendor.json 以支持按需拉取 cadcraft，约 200MB → 400KB）
 输出: <输出目录>/dwg-audit-<版本>[-wrapped][-lite].zip，并打印 zip 路径、体积、SHA256。
 """
 import hashlib
@@ -29,6 +29,7 @@ EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "release"}
 EXCLUDE_FILES = {"_user_meta.json", "Thumbs.db", ".DS_Store", ".gitignore"}
 EXCLUDE_ROOT_FILES = {"README.md"}
 EXCLUDE_EXT = (".pyc", ".pyo", ".bak", ".zip", ".log")
+LITE_VENDOR_KEEP = {"vendor.json"}
 
 
 def read_version():
@@ -44,11 +45,14 @@ def collect(with_vendor=True):
     files = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS]
-        if not with_vendor and os.path.basename(dirpath) == "vendor":
-            dirnames[:] = []
-            continue
-        if not with_vendor and os.sep + "vendor" + os.sep in dirpath + os.sep:
-            continue
+        rel_dir = os.path.relpath(dirpath, ROOT).replace("\\", "/")
+        if not with_vendor:
+            if rel_dir == "vendor":
+                dirnames[:] = []
+                filenames = [fn for fn in filenames if fn in LITE_VENDOR_KEEP]
+            elif rel_dir.startswith("vendor/"):
+                dirnames[:] = []
+                continue
         for fn in filenames:
             if fn in EXCLUDE_FILES or fn.lower().endswith(EXCLUDE_EXT):
                 continue

@@ -17,6 +17,16 @@ import json
 import os
 import sys
 
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL_ROOT = os.path.dirname(HERE)
+
 import ezdxf
 from ezdxf.addons.drawing import RenderContext, Frontend
 from ezdxf.addons.drawing.config import Configuration, BackgroundPolicy, ColorPolicy
@@ -30,7 +40,13 @@ def _require_matplotlib():
         from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
         return plt, MatplotlibBackend
     except ImportError:
-        raise SystemExit("缺少依赖 matplotlib，视觉复核导出 PNG 需要它，请先执行：pip install matplotlib")
+        check_script = os.path.join(SKILL_ROOT, "tools", "check_env.py")
+        raise SystemExit(
+            "缺少可选依赖 matplotlib，视觉复核导出 PNG 需要安装它。\n"
+            "请任选其一安装后重试：\n"
+            '  1) 一键安装：python "%s" --install --with-visual\n'
+            "  2) 手动安装：pip install matplotlib" % check_script
+        )
 
 
 def _load_json(path, default):

@@ -102,10 +102,10 @@ def main():
             render_args.append(extra[i])
             i += 1
 
-    try:
-        import ezdxf  # noqa: F401
-    except ImportError:
-        raise SystemExit("缺少依赖 ezdxf，请先执行：pip install ezdxf")
+    if TOOLS not in sys.path:
+        sys.path.insert(0, TOOLS)
+    import check_env
+    check_env.ensure_core_deps(skill_root=ROOT)
 
     os.makedirs(outdir, exist_ok=True)
     t_all = time.perf_counter()
