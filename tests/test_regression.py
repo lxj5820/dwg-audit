@@ -2842,6 +2842,452 @@ def test_ov_8_build_html_policy_overrides_and_expired():
 
 
 # --------------------------------------------------------------------------
+# 用例 29：v2.4.0 — lite & full 包打包守门
+# --------------------------------------------------------------------------
+@case
+def test_package_skill_lite_and_full():
+    """v2.4.0 打包守门：lite 包仅保留 vendor/vendor.json 并保留文档/模板/子目录 README，排除大二进制与噪声；full 包收录转换器目录。"""
+    import package_skill
+
+    # 1. 真实仓库 collect(with_vendor=False)
+    lite_rels = {rel.replace("\\", "/") for _, rel in package_skill.collect(with_vendor=False)}
+    must_keep = {
+        "SKILL.md",
+        "vendor/vendor.json",
+        "docs/USER_GUIDE.md",
+        "docs/FEEDBACK_TEMPLATE.md",
+        "standards/overrides/_template.json",
+    }
+    check(must_keep.issubset(lite_rels),
+          "PKG-1 lite 包包含 SKILL.md、vendor/vendor.json、用户指南、反馈模板与覆盖模板",
+          "missing=%r" % sorted(must_keep - lite_rels))
+
+    subdir_readmes = {
+        "standards/README.md",
+        "tools/README.md",
+        "output/README.md",
+        "samples/README.md",
+    }
+    check(subdir_readmes.issubset(lite_rels),
+          "PKG-1 lite 包保留各子目录 README.md（standards/tools/output/samples）",
+          "missing=%r" % sorted(subdir_readmes - lite_rels))
+
+    lite_bad_vendor = sorted(
+        r for r in lite_rels
+        if r.startswith("vendor/cadcraft/") or r.startswith("vendor/odacvt/")
+    )
+    check(not lite_bad_vendor,
+          "PKG-1 lite 包排除 vendor/cadcraft/* 与 vendor/odacvt/*",
+          "unexpected=%r" % (lite_bad_vendor[:5],))
+
+    lite_noise = sorted(
+        r for r in lite_rels
+        if r.startswith(".git/") or r.startswith("release/") or r in (".gitignore", "README.md")
+    )
+    check(not lite_noise,
+          "PKG-1 lite 包排除 .git/*、release/*、.gitignore 与根目录 README.md",
+          "unexpected=%r" % (lite_noise[:5],))
+
+    lite_vendor_set = {r for r in lite_rels if r.startswith("vendor/")}
+    check(lite_vendor_set == {"vendor/vendor.json"},
+          "PKG-1 lite 包 vendor/ 目录下有且仅有 vendor/vendor.json",
+          "vendor_set=%r" % (sorted(lite_vendor_set),))
+
+    # 2. 真实仓库 collect(with_vendor=True)
+    full_rels = {rel.replace("\\", "/") for _, rel in package_skill.collect(with_vendor=True)}
+    full_noise = sorted(
+        r for r in full_rels
+        if r.startswith(".git/") or r.startswith("release/") or r in (".gitignore", "README.md")
+    )
+    check(not full_noise,
+          "PKG-2 full 包仍排除 .git/*、release/*、.gitignore 与根目录 README.md",
+          "unexpected=%r" % (full_noise[:5],))
+
+    has_local_cc = os.path.isdir(os.path.join(ROOT, "vendor", "cadcraft")) and any(
+        os.path.isfile(os.path.join(dp, fn))
+        for dp, _, fns in os.walk(os.path.join(ROOT, "vendor", "cadcraft"))
+        for fn in fns
+    )
+    has_local_oda = os.path.isdir(os.path.join(ROOT, "vendor", "odacvt")) and any(
+        os.path.isfile(os.path.join(dp, fn))
+        for dp, _, fns in os.walk(os.path.join(ROOT, "vendor", "odacvt"))
+        for fn in fns
+    )
+    full_cc_ok = (not has_local_cc) or any(r.startswith("vendor/cadcraft/") for r in full_rels)
+    full_oda_ok = (not has_local_oda) or any(r.startswith("vendor/odacvt/") for r in full_rels)
+    check("vendor/vendor.json" in full_rels and full_cc_ok and full_oda_ok,
+          "PKG-2 full 包收录 vendor/vendor.json 及本地内置转换器目录（cadcraft/odacvt）",
+          "has_cc=%r has_oda=%r cc_in=%r oda_in=%r" % (
+              has_local_cc, has_local_oda,
+              any(r.startswith("vendor/cadcraft/") for r in full_rels),
+              any(r.startswith("vendor/odacvt/") for r in full_rels),
+          ))
+
+    # 3. 合成临时目录验证（不依赖宿主机是否已放转换器二进制，确定性覆盖 lite/full 差异）
+    synth = workdir("pkg-synth")
+    synth_files = [
+        "SKILL.md",
+        "README.md",
+        ".gitignore",
+        ".git/HEAD",
+        "release/dwg-audit-test.zip",
+        "docs/USER_GUIDE.md",
+        "docs/FEEDBACK_TEMPLATE.md",
+        "standards/overrides/_template.json",
+        "standards/README.md",
+        "tools/README.md",
+        "output/README.md",
+        "samples/README.md",
+        "vendor/vendor.json",
+        "vendor/extra.bin",
+        "vendor/cadcraft/cadcraft-cli.exe",
+        "vendor/odacvt/ODAFileConverter.exe",
+    ]
+    for rel in synth_files:
+        fp = os.path.join(synth, *rel.split("/"))
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write("placeholder")
+
+    old_root = package_skill.ROOT
+    try:
+        package_skill.ROOT = synth
+        s_lite = {rel.replace("\\", "/") for _, rel in package_skill.collect(with_vendor=False)}
+        s_full = {rel.replace("\\", "/") for _, rel in package_skill.collect(with_vendor=True)}
+    finally:
+        package_skill.ROOT = old_root
+
+    s_lite_vendor = {r for r in s_lite if r.startswith("vendor/")}
+    check(s_lite_vendor == {"vendor/vendor.json"}
+          and "vendor/extra.bin" not in s_lite
+          and "README.md" not in s_lite and ".gitignore" not in s_lite
+          and not any(r.startswith((".git/", "release/")) for r in s_lite)
+          and subdir_readmes.issubset(s_lite),
+          "PKG-3 合成仓库 lite 包严格只保留 vendor/vendor.json 与子目录 README，剔除多余文件与排除项",
+          "s_lite=%r" % (sorted(s_lite),))
+    check({"vendor/vendor.json", "vendor/cadcraft/cadcraft-cli.exe", "vendor/odacvt/ODAFileConverter.exe"}.issubset(s_full)
+          and "README.md" not in s_full and ".gitignore" not in s_full
+          and not any(r.startswith((".git/", "release/")) for r in s_full),
+          "PKG-3 合成仓库 full 包收录 vendor/vendor.json、cadcraft 与 odacvt，仍排除噪声文件",
+          "s_full=%r" % (sorted(s_full),))
+
+
+# --------------------------------------------------------------------------
+# 用例 30：v2.4.0 — check_env 启动前环境检查与一键安装提示
+# --------------------------------------------------------------------------
+@case
+def test_check_env_preflight_and_install():
+    """v2.4.0 环境体检与一键安装守门：纯函数注入与临时目录隔离，不触发真实 pip install。"""
+    from unittest import mock
+    import check_env
+    import visual_verify
+
+    def _run_main(argv, **kw):
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = check_env.main(argv, **kw)
+        return rc, out_buf.getvalue(), err_buf.getvalue()
+
+    runner_calls = []
+
+    def _spy_runner(cmd):
+        runner_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    # 1. 缺核心依赖（mock 缺 ezdxf、PIL）
+    def _imp_missing_core(name):
+        if name in ("ezdxf", "PIL"):
+            raise ModuleNotFoundError("mock missing %s" % name)
+        return "1.0.0"
+
+    res_miss = check_env.check_deps(
+        importer=_imp_missing_core,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        include_converters=False,
+    )
+    core_by_imp = {item["import_name"]: item for item in res_miss.get("core") or []}
+    check(res_miss.get("ok") is False
+          and "ezdxf" in (res_miss.get("missing_core") or [])
+          and "Pillow" in (res_miss.get("missing_core") or [])
+          and core_by_imp.get("ezdxf", {}).get("installed") is False
+          and core_by_imp.get("PIL", {}).get("installed") is False
+          and core_by_imp.get("olefile", {}).get("installed") is True,
+          "ENV-1 缺核心依赖时 check_deps 返回 ok=False 且 missing_core 准确标出 ezdxf/Pillow(PIL)",
+          "res=%r" % ({k: res_miss.get(k) for k in ("ok", "missing_core")},))
+
+    runner_calls.clear()
+    rc_chk, out_chk, _ = _run_main(
+        ["--check"],
+        importer=_imp_missing_core,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    check(rc_chk == 1
+          and "ezdxf" in out_chk and "Pillow" in out_chk and "PIL" in out_chk
+          and "check_env.py\" --install" in out_chk
+          and "pip install -r " in out_chk
+          and runner_calls == [],
+          "ENV-1 main(['--check']) 缺核心依赖返回退出码 1、输出缺失包与两种安装命令且不调用 runner",
+          "rc=%r calls=%r out=%r" % (rc_chk, runner_calls, out_chk[:300]))
+
+    runner_calls.clear()
+    rc_js, out_js, _ = _run_main(
+        ["--json"],
+        importer=_imp_missing_core,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    data_js = json.loads(out_js) if out_js.strip() else {}
+    check(rc_js == 1
+          and data_js.get("ok") is False
+          and data_js.get("missing_core") == ["ezdxf", "Pillow"]
+          and "check_env.py" in (data_js.get("install_cmd") or "")
+          and "--install" in (data_js.get("install_cmd") or "")
+          and "pip install -r" in (data_js.get("install_pip_cmd") or "")
+          and runner_calls == [],
+          "ENV-1 main(['--json']) 缺核心依赖返回退出码 1、JSON 含缺失包与两种安装命令且不调用 runner",
+          "rc=%r calls=%r data=%r" % (rc_js, runner_calls, {
+              k: data_js.get(k) for k in ("ok", "missing_core", "install_cmd", "install_pip_cmd")
+          }))
+
+    # 2. 仅缺可选依赖 matplotlib
+    def _imp_missing_mpl(name):
+        return None if name == "matplotlib" else "2.0.0"
+
+    res_opt = check_env.check_deps(
+        importer=_imp_missing_mpl,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        include_converters=False,
+    )
+    runner_calls.clear()
+    rc_opt, out_opt, _ = _run_main(
+        ["--check"],
+        importer=_imp_missing_mpl,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    rc_opt_js, out_opt_js, _ = _run_main(
+        ["--json"],
+        importer=_imp_missing_mpl,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    data_opt_js = json.loads(out_opt_js) if out_opt_js.strip() else {}
+    check(res_opt.get("ok") is True
+          and res_opt.get("missing_core") == []
+          and res_opt.get("missing_optional") == ["matplotlib"]
+          and rc_opt == 0 and "--with-visual" in out_opt and "matplotlib" in out_opt
+          and rc_opt_js == 0 and data_opt_js.get("ok") is True
+          and "--with-visual" in (data_opt_js.get("install_visual_cmd") or "")
+          and runner_calls == [],
+          "ENV-2 仅缺可选 matplotlib 时 ok=True、退出码 0、输出含 --with-visual 提示且不调用 runner",
+          "rc=(%r,%r) out=%r" % (rc_opt, rc_opt_js, out_opt[-220:]))
+
+    # 3. Python 版本过低（mock version_info=(3, 9, 0)）
+    def _imp_all_ok(name):
+        return "3.0.0"
+
+    res_py = check_env.check_deps(
+        importer=_imp_all_ok,
+        version_info=(3, 9, 0),
+        skill_root=ROOT,
+        include_converters=False,
+    )
+    runner_calls.clear()
+    rc_py_chk, out_py_chk, _ = _run_main(
+        ["--check"],
+        importer=_imp_all_ok,
+        version_info=(3, 9, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    rc_py_js, out_py_js, _ = _run_main(
+        ["--json"],
+        importer=_imp_all_ok,
+        version_info=(3, 9, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    data_py_js = json.loads(out_py_js) if out_py_js.strip() else {}
+    check(res_py.get("ok") is False
+          and (res_py.get("python") or {}).get("ok") is False
+          and (res_py.get("python") or {}).get("version") == "3.9.0"
+          and rc_py_chk == 1 and "3.9.0" in out_py_chk
+          and rc_py_js == 1 and data_py_js.get("ok") is False
+          and runner_calls == [],
+          "ENV-3 Python 3.9.0 低于要求时 ok=False、--check/--json 退出码均为 1",
+          "py=%r rc=(%r,%r)" % (res_py.get("python"), rc_py_chk, rc_py_js))
+
+    # 4. 纯 lite 临时目录（仅 vendor/vendor.json，隔离环境变量、缓存目录与本机 ODA 路径）
+    lite_dir = workdir("check-env-lite")
+    empty_cache = os.path.join(lite_dir, "_empty_cache")
+    os.makedirs(empty_cache, exist_ok=True)
+    _write_json(os.path.join(lite_dir, "vendor", "vendor.json"), {
+        "version": 1,
+        "cache_dir": empty_cache,
+        "files": [{
+            "path": "cadcraft/cadcraft-cli.exe",
+            "urls": ["https://example.invalid/dwg-audit/cadcraft-cli.exe"],
+        }],
+    })
+
+    saved_env = {k: os.environ.get(k) for k in ("CADCRAFT_CLI", "ODA_CONVERTER")}
+    _orig_isfile = os.path.isfile
+    lite_norm = os.path.normcase(os.path.abspath(lite_dir))
+
+    def _isolated_isfile(p):
+        p_norm = os.path.normcase(os.path.abspath(str(p)))
+        if "odafileconverter" in p_norm and not p_norm.startswith(lite_norm):
+            return False
+        return _orig_isfile(p)
+
+    try:
+        for k in saved_env:
+            os.environ.pop(k, None)
+        with mock.patch.object(check_env, "DEFAULT_VENDOR_CACHE", empty_cache), \
+             mock.patch.object(check_env.shutil, "which", return_value=None), \
+             mock.patch.object(check_env.glob, "glob", return_value=[]), \
+             mock.patch("os.path.isfile", side_effect=_isolated_isfile):
+            res_lite = check_env.check_deps(
+                importer=_imp_all_ok,
+                version_info=(3, 13, 0),
+                skill_root=lite_dir,
+                include_converters=True,
+            )
+            rep_lite = check_env.format_report(res_lite, skill_root=lite_dir)
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    cc_info = (res_lite.get("converters") or {}).get("cadcraft") or {}
+    oda_info = (res_lite.get("converters") or {}).get("oda") or {}
+    check(cc_info.get("available") is False
+          and cc_info.get("manifest_exists") is True
+          and cc_info.get("manifest_has_cadcraft") is True
+          and cc_info.get("autofetch_ready") is True
+          and "[AUTO] cadcraft" in rep_lite,
+          "ENV-4 纯 lite 临时目录隔离后 cadcraft 报 autofetch_ready=True 且报告标 [AUTO]",
+          "cc=%r" % (cc_info,))
+    oda_note = oda_info.get("note") or ""
+    check(oda_info.get("available") is False
+          and "lite" in oda_note and "天正" in oda_note
+          and "ODA" in oda_note and "完整包" in oda_note
+          and "[WARN] ODA" in rep_lite,
+          "ENV-4 纯 lite 临时目录 ODA 缺失提示明确说明跑天正图需本机 ODA 或完整包",
+          "oda=%r" % (oda_info,))
+
+    # 5. mock runner 校验一键安装参数（含 requirements.txt 与无 requirements.txt 回退分支）
+    req_path = os.path.join(ROOT, "requirements.txt")
+    runner_calls.clear()
+    rc_inst_core = check_env.install_deps(with_visual=False, skill_root=ROOT, runner=_spy_runner)
+    cmd_core = runner_calls[0] if runner_calls else []
+    check(rc_inst_core == 0 and len(runner_calls) == 1
+          and cmd_core[:4] == [sys.executable, "-m", "pip", "install"]
+          and "-r" in cmd_core and req_path in cmd_core
+          and "matplotlib" not in cmd_core,
+          "ENV-5 install_deps(with_visual=False, 有 requirements.txt) 传 -r requirements.txt 且不含 matplotlib",
+          "rc=%r cmd=%r" % (rc_inst_core, cmd_core))
+
+    runner_calls.clear()
+    rc_inst_vis = check_env.install_deps(with_visual=True, skill_root=ROOT, runner=_spy_runner)
+    cmd_vis = runner_calls[0] if runner_calls else []
+    check(rc_inst_vis == 0 and len(runner_calls) == 1
+          and "-r" in cmd_vis and req_path in cmd_vis
+          and "matplotlib" in cmd_vis,
+          "ENV-5 install_deps(with_visual=True, 有 requirements.txt) 额外追加 matplotlib",
+          "rc=%r cmd=%r" % (rc_inst_vis, cmd_vis))
+
+    runner_calls.clear()
+    rc_fb_core = check_env.install_deps(with_visual=False, skill_root=lite_dir, runner=_spy_runner)
+    cmd_fb_core = runner_calls[0] if runner_calls else []
+    check(rc_fb_core == 0 and len(runner_calls) == 1
+          and {"ezdxf", "olefile", "Pillow"}.issubset(set(cmd_fb_core))
+          and "matplotlib" not in cmd_fb_core,
+          "ENV-5 install_deps(with_visual=False, 无 requirements.txt) 回退核心包列表且不含 matplotlib",
+          "rc=%r cmd=%r" % (rc_fb_core, cmd_fb_core))
+
+    runner_calls.clear()
+    rc_fb_vis = check_env.install_deps(with_visual=True, skill_root=lite_dir, runner=_spy_runner)
+    cmd_fb_vis = runner_calls[0] if runner_calls else []
+    check(rc_fb_vis == 0 and len(runner_calls) == 1
+          and {"ezdxf", "olefile", "Pillow", "matplotlib"}.issubset(set(cmd_fb_vis)),
+          "ENV-5 install_deps(with_visual=True, 无 requirements.txt) 回退核心包并包含 matplotlib",
+          "rc=%r cmd=%r" % (rc_fb_vis, cmd_fb_vis))
+
+    runner_calls.clear()
+    rc_cli_inst, _, _ = _run_main(
+        ["--install", "--with-visual"],
+        importer=_imp_all_ok,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+        runner=_spy_runner,
+    )
+    check(rc_cli_inst == 0 and len(runner_calls) == 1 and "matplotlib" in runner_calls[0],
+          "ENV-5 main(['--install', '--with-visual']) 仅经由 runner 触发安装命令并含 matplotlib",
+          "rc=%r calls=%r" % (rc_cli_inst, runner_calls))
+
+    # 6. 缺包友好 SystemExit 拦截
+    core_exit_msg = None
+    try:
+        check_env.ensure_core_deps(
+            importer=_imp_missing_core,
+            version_info=(3, 13, 0),
+            skill_root=ROOT,
+        )
+    except SystemExit as ex:
+        core_exit_msg = str(ex)
+    check(core_exit_msg is not None
+          and "ezdxf" in core_exit_msg and "Pillow" in core_exit_msg
+          and "check_env.py" in core_exit_msg and "--install" in core_exit_msg
+          and "pip install -r" in core_exit_msg,
+          "ENV-6 check_env.ensure_core_deps 缺核心依赖时抛友好 SystemExit 并含一键/手动安装提示",
+          "msg=%r" % (core_exit_msg,))
+
+    ok_pass = check_env.ensure_core_deps(
+        importer=_imp_missing_mpl,
+        version_info=(3, 13, 0),
+        skill_root=ROOT,
+    )
+    check(isinstance(ok_pass, dict) and ok_pass.get("ok") is True,
+          "ENV-6 check_env.ensure_core_deps 仅缺可选 matplotlib 时正常放行不拦截",
+          "res=%r" % (ok_pass,))
+
+    saved_mpl = {
+        k: sys.modules[k]
+        for k in list(sys.modules.keys())
+        if k == "matplotlib" or k.startswith("matplotlib.")
+    }
+    mpl_exit_msg = None
+    try:
+        for k in saved_mpl:
+            sys.modules.pop(k, None)
+        sys.modules["matplotlib"] = None
+        try:
+            visual_verify._require_matplotlib()
+        except SystemExit as ex:
+            mpl_exit_msg = str(ex)
+    finally:
+        sys.modules.pop("matplotlib", None)
+        sys.modules.update(saved_mpl)
+    check(mpl_exit_msg is not None
+          and "matplotlib" in mpl_exit_msg
+          and "check_env.py" in mpl_exit_msg
+          and "--install --with-visual" in mpl_exit_msg
+          and "pip install matplotlib" in mpl_exit_msg,
+          "ENV-6 visual_verify._require_matplotlib 缺 matplotlib 时抛友好 SystemExit 并含 --with-visual 提示",
+          "msg=%r" % (mpl_exit_msg,))
+
+
+# --------------------------------------------------------------------------
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
