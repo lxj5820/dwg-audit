@@ -1012,9 +1012,9 @@ def _compact_key_info(key_info):
             out[k] = v
             continue
         c = {"found": v.get("found"), "where": v.get("where", "")}
-        for f in ("verdict", "evidence", "generic", "unknown", "unmatched",
-                  "spec_only", "hints", "external", "no_spec", "spec_tip",
-                  "hint_tip", "library"):
+        for f in ("verdict", "raw_verdict", "evidence", "generic", "unknown", "unmatched",
+                  "raw_unmatched", "spec_only", "hints", "raw_hints", "external", "no_spec",
+                  "spec_tip", "hint_tip", "library", "overridden", "override_ids"):
             val = v.get(f)
             if val not in ("", None, [], {}):
                 c[f] = val
@@ -1100,6 +1100,7 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
         "frame_pages": [{"page": i, "bbox": [round(v) for v in bb]}
                         for i, bb in enumerate(page_boxes or [], 1)],
         "frames": frames,
+        "template": facts.get("template"),
         "title_block_by_page": tb_by_page,
         "key_info_by_page": page_key_info or {},
         "key_info": _compact_key_info(facts.get("key_info")),
@@ -1135,7 +1136,27 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
         },
         "blocks": facts.get("block_inserts"),
         "hw_library": facts.get("hw_library"),
+        "active_overrides": facts.get("active_overrides") or [],
+        "override_diagnostics": facts.get("override_diagnostics") or [],
     }
+    if facts.get("small_text_body_override"):
+        _e1o = facts["small_text_body_override"]
+        summary["font"].update({
+            "overridden": True,
+            "override_ids": _e1o.get("override_ids") or [],
+            "min_text_height": _e1o.get("min_text_height"),
+            "raw_min_text_height": _e1o.get("raw_min_text_height"),
+            "raw_small_text_body_count": _e1o.get("raw_small_text_body_count"),
+        })
+    if facts.get("dim_layers_frame_override"):
+        _r10o = facts["dim_layers_frame_override"]
+        summary["dimensions"].update({
+            "overridden": True,
+            "override_ids": _r10o.get("override_ids") or [],
+            "raw_in_frame_layers": _r10o.get("raw_dim_layers_frame"),
+            "allowed_layers": _r10o.get("allowed_layers"),
+            "matched_layers": _r10o.get("matched_layers"),
+        })
     return summary
 
 
@@ -1462,8 +1483,424 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
     }
 
 
+def _apply_template_overrides(template, merged, record_effect):
+    """对 template（R9/R14）应用局部口径覆盖，严格保留双轨原值，严禁放行 frame_state=='none'。"""
+    if not isinstance(template, dict) or not merged:
+        return
+    raw_frame_state = template.get("frame_state")
+    if raw_frame_state == "none":
+        # 铁律：无图框块严禁放行
+        return
+
+    raw_verdict = template.get("verdict")
+    raw_req_ver = template.get("required_version", REQUIRED_TPL_VERSION)
+    raw_using_new = template.get("using_new_frame")
+    allow_blocks = merged.get("R9.allow_frame_blocks") or []
+    allowed_map = {e["value"]: e["override_id"] for e in allow_blocks}
+
+    used_oids = []
+    r9_matched = False
+
+    # 1. R9：放行指定旧图框块
+    if raw_frame_state == "old" and allowed_map:
+        fb = template.get("frame_blocks") or []
+        if fb and all(b == NEW_FRAME_BLOCK or b in allowed_map for b in fb):
+            r9_matched = True
+            matched_blocks = [b for b in fb if b in allowed_map]
+            r9_oids = []
+            for b in matched_blocks:
+                oid = allowed_map[b]
+                if oid not in r9_oids:
+                    r9_oids.append(oid)
+                if oid not in used_oids:
+                    used_oids.append(oid)
+            template["frame_state"] = "allowed"
+            for oid in r9_oids:
+                record_effect(oid, {
+                    "clause": "R9",
+                    "target": "template.frame_state",
+                    "raw": raw_frame_state,
+                    "effective": "allowed",
+                    "detail": "放行旧图框块：%s" % "、".join(matched_blocks),
+                })
+
+    # 2. R14：最低模板版本与无版本标记联动放行
+    if template.get("frame_state") in ("new", "allowed"):
+        scalars = merged.get("scalars") or {}
+        min_ver_info = scalars.get("R14.min_template_version")
+        allow_miss_info = scalars.get("R14.allow_missing_version_marker")
+        eff_req_ver = min_ver_info["value"] if min_ver_info else raw_req_ver
+        tpl_best = template.get("version")
+
+        if tpl_best is None:
+            # allow_missing_version_marker 仅在合并结果有非空 R9.allow_frame_blocks 且命中放行图框时生效
+            if (allow_miss_info and allow_miss_info.get("value") is True
+                    and allow_blocks and r9_matched):
+                new_verdict = "ok"
+                oid = allow_miss_info["override_id"]
+                if oid not in used_oids:
+                    used_oids.append(oid)
+                record_effect(oid, {
+                    "clause": "R14",
+                    "target": "template.verdict",
+                    "raw": raw_verdict,
+                    "effective": "ok",
+                    "detail": "放行图框无模板版本标记（与 R9.allow_frame_blocks 联动生效）",
+                })
+            else:
+                new_verdict = "未带版本标记"
+        else:
+            if _ver_key(tpl_best) < _ver_key(eff_req_ver):
+                new_verdict = "模板版本过旧"
+            else:
+                new_verdict = "ok"
+                if min_ver_info and _ver_key(tpl_best) < _ver_key(raw_req_ver):
+                    oid = min_ver_info["override_id"]
+                    if oid not in used_oids:
+                        used_oids.append(oid)
+                    template["required_version"] = eff_req_ver
+                    record_effect(oid, {
+                        "clause": "R14",
+                        "target": "template.verdict",
+                        "raw": raw_verdict,
+                        "effective": "ok",
+                        "detail": "最低模板版本放宽至 %s（实测 %s）" % (eff_req_ver, tpl_best),
+                    })
+
+        if used_oids:
+            template["verdict"] = new_verdict
+            template["raw_frame_state"] = raw_frame_state
+            template["raw_verdict"] = raw_verdict
+            template["raw_using_new_frame"] = raw_using_new
+            if template.get("required_version") != raw_req_ver:
+                template["raw_required_version"] = raw_req_ver
+            template["overridden"] = True
+            template["override_ids"] = used_oids
+
+
+def _apply_order_no_overrides(order_no, merged, record_effect):
+    """对 order_no（R13）应用扩展订单号正则；严禁放宽空单号。"""
+    if not isinstance(order_no, dict) or not merged:
+        return
+    extra_pats = merged.get("R13.extra_order_patterns") or []
+    orig_bad = list(order_no.get("bad_pages") or [])
+    if not extra_pats or not orig_bad:
+        return
+
+    compiled = []
+    for p in extra_pats:
+        try:
+            compiled.append((re.compile(p["regex"]), p["label"], p["override_id"]))
+        except re.error:
+            continue
+    if not compiled:
+        return
+
+    orig_ok = order_no.get("ok")
+    orig_good = list(order_no.get("good_pages") or [])
+    orig_reason = order_no.get("reason", "")
+    per_page = order_no.get("per_page") or {}
+
+    new_bad = []
+    new_good = list(orig_good)
+    used_oids = []
+    changed_by_oid = {}
+
+    for pno in orig_bad:
+        rec = per_page.get(str(pno))
+        val = (rec.get("value") or "").strip() if isinstance(rec, dict) else ""
+        if not val:
+            # 严禁放宽空单号
+            new_bad.append(pno)
+            continue
+        hit = None
+        for rx, lbl, oid in compiled:
+            if rx.fullmatch(val):
+                hit = (lbl, oid)
+                break
+        if hit:
+            lbl, oid = hit
+            rec["raw_ok"] = False
+            rec["ok"] = True
+            rec["overridden"] = True
+            rec["override_id"] = oid
+            rec["matched_pattern"] = lbl
+            new_good.append(pno)
+            if oid not in used_oids:
+                used_oids.append(oid)
+            changed_by_oid.setdefault(oid, []).append((pno, val, lbl))
+        else:
+            new_bad.append(pno)
+
+    if not used_oids:
+        return
+
+    order_no["raw_ok"] = orig_ok
+    order_no["raw_bad_pages"] = orig_bad
+    order_no["raw_good_pages"] = orig_good
+    order_no["raw_reason"] = orig_reason
+    order_no["bad_pages"] = sorted(new_bad)
+    order_no["good_pages"] = sorted(new_good)
+    order_no["ok"] = not new_bad
+    order_no["overridden"] = True
+    order_no["override_ids"] = used_oids
+
+    if not new_bad:
+        order_no["reason"] = ""
+    else:
+        blanks = [p for p in new_bad if not ((per_page.get(str(p)) or {}).get("value") or "").strip()]
+        wrong = [p for p in new_bad if ((per_page.get(str(p)) or {}).get("value") or "").strip()]
+        parts = []
+        if wrong:
+            by_val = {}
+            for p in wrong:
+                by_val.setdefault((per_page.get(str(p)) or {}).get("value", ""), []).append(p)
+            parts.append("、".join("第%s页填「%s」" % (_page_ranges(ps), v)
+                                   for v, ps in by_val.items()))
+        if blanks:
+            parts.append("第%s页未填" % _page_ranges(blanks))
+        order_no["reason"] = "%s；只认 ZD-XXXXXX 或 BJ-XXXXXX（前缀 + 6 位数字）及已审批扩展格式" % "，".join(parts)
+
+    for oid, hits in changed_by_oid.items():
+        ps = sorted(h[0] for h in hits)
+        labels = sorted({h[2] for h in hits})
+        record_effect(oid, {
+            "clause": "R13",
+            "target": "order_no",
+            "pages": ps,
+            "detail": "第%s页订单号命中扩展格式（%s）" % (_page_ranges(ps), "、".join(labels)),
+        })
+
+
+def _apply_hw_overrides(hw_info, merged, record_effect=None):
+    """对 key_info['五金']（R16）应用扩展品牌/产品/仅提示类别；严禁放行 no_items。"""
+    if not isinstance(hw_info, dict) or not merged:
+        return
+    if hw_info.get("verdict") == "no_items":
+        # 严禁放行无五金项
+        return
+
+    extra_brands = merged.get("R16.extra_brands") or {}
+    extra_products = merged.get("R16.extra_products") or {}
+    hint_cats = {x["value"]: x["override_id"] for x in (merged.get("R16.hint_categories") or [])}
+    if not (extra_brands or extra_products or hint_cats):
+        return
+
+    hw_items = hw_info.get("items") or []
+    if not hw_items:
+        return
+
+    orig_verdict = hw_info.get("verdict")
+    orig_found = hw_info.get("found")
+    orig_unmatched = list(hw_info.get("unmatched") or [])
+    orig_hints = list(hw_info.get("hints") or [])
+
+    used_oids = []
+    details_by_oid = {}
+
+    for it in hw_items:
+        st = it.get("state")
+        if st not in ("mismatch", "hint", "unknown"):
+            continue
+        cats = it.get("cats") or []
+        if not cats:
+            continue
+        cat = cats[0]
+        v = norm_hw(it.get("value") or "")
+        matched = False
+
+        # 1) 扩展品牌
+        for entry in (extra_brands.get(cat) or []):
+            brand, oid = entry["value"], entry["override_id"]
+            if _brand_in_value(brand, v):
+                it["raw_state"] = st
+                it["raw_match_by"] = it.get("match_by", "")
+                it["state"] = "match"
+                it["match_by"] = "override"
+                it["hit"] = brand
+                it["suggest"] = []
+                it["overridden"] = True
+                it["override_id"] = oid
+                if oid not in used_oids:
+                    used_oids.append(oid)
+                details_by_oid.setdefault(oid, []).append(
+                    "五金「%s」命中扩展品牌 %s" % (it.get("raw", ""), brand)
+                )
+                matched = True
+                break
+        if matched:
+            continue
+
+        # 2) 扩展产品
+        for entry in (extra_products.get(cat) or []):
+            prod, oid = entry["value"], entry["override_id"]
+            core = hw_core(prod)
+            np = norm_hw(prod)
+            if (len(core) >= 2 and (core in v or v in core)) or (np and np in v):
+                it["raw_state"] = st
+                it["raw_match_by"] = it.get("match_by", "")
+                it["state"] = "match"
+                it["match_by"] = "override"
+                it["hit"] = prod
+                it["suggest"] = []
+                it["overridden"] = True
+                it["override_id"] = oid
+                if oid not in used_oids:
+                    used_oids.append(oid)
+                details_by_oid.setdefault(oid, []).append(
+                    "五金「%s」命中扩展产品 %s" % (it.get("raw", ""), prod)
+                )
+                matched = True
+                break
+        if matched:
+            continue
+
+        # 3) 降级为仅提示类别
+        if st == "mismatch" and cat in hint_cats:
+            oid = hint_cats[cat]
+            it["raw_state"] = "mismatch"
+            it["state"] = "hint"
+            it["overridden"] = True
+            it["override_id"] = oid
+            if oid not in used_oids:
+                used_oids.append(oid)
+            details_by_oid.setdefault(oid, []).append(
+                "类别「%s」降级为仅提示（%s）" % (cat, it.get("raw", ""))
+            )
+
+    if not used_oids:
+        return
+
+    unmatched = [x["raw"] for x in hw_items if x.get("state") == "mismatch"]
+    unknown = [x["raw"] for x in hw_items if x.get("state") == "unknown"]
+    hints = [x["raw"] for x in hw_items if x.get("state") == "hint"]
+    spec_only = [x["raw"] for x in hw_items if x.get("state") == "spec_only"]
+    external = [x["raw"] for x in hw_items if x.get("state") == "external"]
+
+    if not (hw_info.get("library") or {}).get("loaded"):
+        new_verdict, new_ev = "need_confirm", "未加载产品库，五金名称未核对"
+    elif unmatched:
+        new_verdict, new_ev = "name_mismatch", "产品库无对应名称：" + " / ".join(x[:32] for x in unmatched[:3])
+    elif unknown:
+        new_verdict, new_ev = "need_confirm", "五金名称无法归类，需人工核对：" + " / ".join(x[:30] for x in unknown[:4])
+    else:
+        new_verdict, new_ev = "ok", hw_items[0]["raw"]
+
+    if new_verdict != orig_verdict:
+        hw_info["raw_verdict"] = orig_verdict
+        hw_info["raw_found"] = orig_found
+    hw_info["raw_unmatched"] = orig_unmatched
+    hw_info["raw_hints"] = orig_hints
+    hw_info["found"] = (new_verdict == "ok")
+    hw_info["verdict"] = new_verdict
+    hw_info["evidence"] = new_ev
+    hw_info["unmatched"] = unmatched[:6]
+    hw_info["unknown"] = unknown[:6]
+    hw_info["hints"] = hints[:6]
+    hw_info["spec_only"] = spec_only[:6]
+    hw_info["external"] = external[:6]
+    hw_info["hint_tip"] = (
+        "%d 项五金名称在库中无对应，仅提示（含特批降级或拉手/衣通/挂衣钩）" % len(hints)
+    ) if hints else ""
+    hw_info["overridden"] = True
+    hw_info["override_ids"] = used_oids
+
+    if record_effect:
+        for oid, details in details_by_oid.items():
+            record_effect(oid, {
+                "clause": "R16",
+                "target": "key_info.五金",
+                "raw_verdict": orig_verdict,
+                "effective_verdict": new_verdict,
+                "detail": "；".join(details[:4]),
+            })
+
+
+def _apply_dim_layer_overrides(dim_layers_frame_counter, merged, record_effect):
+    """对 dim_layers_frame（R10）应用扩展允许标注图层，保留主标准原统计并输出放宽结果。"""
+    raw_list = [[k, v] for k, v in dim_layers_frame_counter.most_common(8)]
+    extra_layers = (merged or {}).get("R10.extra_allowed_dim_layers") or []
+    if not extra_layers or not dim_layers_frame_counter:
+        return dim_layers_frame_counter.most_common(8), None
+
+    allowed_low = {e["value"].lower(): (e["value"], e["override_id"]) for e in extra_layers}
+    matched_layers = []
+    remaining = collections.Counter()
+    used_oids = []
+    by_oid = {}
+
+    for lyr, cnt in dim_layers_frame_counter.items():
+        if str(lyr).lower() in allowed_low:
+            _, oid = allowed_low[str(lyr).lower()]
+            matched_layers.append([lyr, cnt])
+            if oid not in used_oids:
+                used_oids.append(oid)
+            by_oid.setdefault(oid, []).append("%s(%d)" % (lyr, cnt))
+        else:
+            remaining[lyr] = cnt
+
+    if not matched_layers:
+        return dim_layers_frame_counter.most_common(8), None
+
+    eff_list = [[k, v] for k, v in remaining.most_common(8)]
+    for oid, ls in by_oid.items():
+        record_effect(oid, {
+            "clause": "R10",
+            "target": "dim_layers_frame",
+            "detail": "放行标注图层：%s" % "、".join(ls),
+            "matched_layers": ls,
+        })
+
+    ovr_meta = {
+        "overridden": True,
+        "override_ids": used_oids,
+        "allowed_layers": [e["value"] for e in extra_layers],
+        "matched_layers": matched_layers,
+        "raw_dim_layers_frame": raw_list,
+    }
+    return eff_list, ovr_meta
+
+
+def _apply_e1_overrides(non_frame, has_frames, small, small_body, merged, record_effect):
+    """对 small_text_body（E1）应用 min_text_height 放宽，保留主标准原统计与明细。"""
+    e1_scalar = ((merged or {}).get("scalars") or {}).get("E1.min_text_height")
+    if not e1_scalar:
+        return small, small_body, None
+
+    eff_min_h = float(e1_scalar["value"])
+    oid = e1_scalar["override_id"]
+    new_small = [t for t in non_frame if 0 < t["h"] < eff_min_h]
+    new_small_body = [t for t in new_small if not has_frames or t.get("page", 0) >= 1]
+    if len(new_small_body) == len(small_body) and len(new_small) == len(small):
+        return small, small_body, None
+
+    record_effect(oid, {
+        "clause": "E1",
+        "target": "small_text_body",
+        "raw_min_text_height": 60,
+        "min_text_height": eff_min_h,
+        "raw_count": len(small_body),
+        "effective_count": len(new_small_body),
+        "detail": "E1 字高下限由 60 放宽至 %g（正文小字 %d -> %d）"
+                  % (eff_min_h, len(small_body), len(new_small_body)),
+    })
+    ovr_meta = {
+        "overridden": True,
+        "override_ids": [oid],
+        "raw_min_text_height": 60,
+        "min_text_height": eff_min_h,
+        "raw_small_text_count": len(small),
+        "raw_small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in small][:40],
+        "raw_small_text_body_count": len(small_body),
+        "raw_small_text_body": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]}
+                                for t in small_body][:40],
+    }
+    return new_small, new_small_body, ovr_meta
+
+
 def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
-            file_label=None, dxf_label=None):
+            file_label=None, dxf_label=None,
+            overrides_dir=None, no_overrides=False, as_of=None):
     """从已加载的 doc 采集事实，写 facts.json 与 facts_summary.json。
 
     run_all.py 传入同一份 doc 以复用 DXF 解析；独立 CLI 也走这里。
@@ -1752,6 +2189,45 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
     hw_lib = load_hw_library(hw_arg, os.path.dirname(os.path.abspath(outpath)))
     items_scoped = [it for it in items if it.get("page") not in void_pages] if void_pages else items
     key_info = find_key_info(items_scoped, tb, hw_lib)
+    order_no = check_order_no(tb)
+
+    # 局部口径覆盖：在 title_block（仅 page>=1 非作废页）与原始 order_no 提取完成后统一匹配
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import overrides as _ovr
+
+    _match_ctx = _ovr.build_match_context(
+        file_name=file_label or os.path.basename(path),
+        title_block=tb,
+        order_no=order_no,
+        frames=frames,
+        page_boxes=page_boxes,
+        void_pages=void_pages,
+    )
+    active_overrides, merged_overrides, override_diagnostics = _ovr.resolve_overrides(
+        _match_ctx,
+        overrides_dir=overrides_dir,
+        no_overrides=no_overrides,
+        as_of=as_of,
+    )
+    _ovr_by_id = {o["id"]: o for o in active_overrides}
+
+    def _record_effect(oid, effect):
+        target = _ovr_by_id.get(oid)
+        if target is not None:
+            target.setdefault("applied_effects", []).append(effect)
+
+    # 双轨注入覆盖效果（绝不抹除主标准原值）
+    _apply_template_overrides(template, merged_overrides, _record_effect)
+    _apply_order_no_overrides(order_no, merged_overrides, _record_effect)
+    _apply_hw_overrides(key_info.get("五金"), merged_overrides, _record_effect)
+    eff_dim_layers_frame, dim_layers_frame_ovr = _apply_dim_layer_overrides(
+        dim_layers_frame, merged_overrides, _record_effect
+    )
+    eff_small, eff_small_body, e1_ovr = _apply_e1_overrides(
+        non_frame, has_frames, small, small_body, merged_overrides, _record_effect
+    )
 
     # 按页关键项（只用于 facts_summary.json，不写进 facts.json）
     page_key_info = {}
@@ -1762,8 +2238,9 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         for pg in sorted(p for p in by_page if isinstance(p, int) and p >= 1):
             p_items = [it for it in items_scoped if it.get("page") == pg]
             if p_items:
-                page_key_info[str(pg)] = _compact_key_info(
-                    find_key_info(p_items, by_page[pg], hw_lib))
+                p_ki = find_key_info(p_items, by_page[pg], hw_lib)
+                _apply_hw_overrides(p_ki.get("五金"), merged_overrides, record_effect=None)
+                page_key_info[str(pg)] = _compact_key_info(p_ki)
 
     size_mb = round(os.path.getsize(path) / 1048576, 2) if os.path.exists(path) else None
 
@@ -1803,24 +2280,44 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         "other_hits_original": other_orig,
         "title_block": tb,
         "key_info": key_info,
-        "order_no": check_order_no(tb),
+        "order_no": order_no,
         "view_dim_checks": view_dim_checks,
         "hw_library": {"loaded": hw_lib["loaded"], "path": hw_lib["path"],
                        "source": (hw_lib.get("meta") or {}).get("source", ""),
                        "rows": (hw_lib.get("meta") or {}).get("rows_hardware"),
                        "categories": sorted((hw_lib.get("categories") or {}).keys())},
         "height_dist": [[h, c] for h, c in dist.most_common(15)],
-        "small_text_count": len(small),
-        "small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in small][:40],
-        "small_text_body_count": len(small_body),
+        "small_text_count": len(eff_small),
+        "small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in eff_small][:40],
+        "small_text_body_count": len(eff_small_body),
         "small_text_body": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]}
-                            for t in small_body][:40],
+                            for t in eff_small_body][:40],
         "zero_height_count": sum(1 for t in non_frame if t["h"] == 0),
         "dim_count": len(dims),
         "dim_layers": dim_layers.most_common(8),
-        "dim_layers_frame": dim_layers_frame.most_common(8),
+        "dim_layers_frame": eff_dim_layers_frame,
         "block_inserts": ins_cnt.most_common(25),
+        "active_overrides": active_overrides,
+        "override_diagnostics": override_diagnostics,
     }
+    if e1_ovr:
+        facts["raw_small_text_count"] = e1_ovr["raw_small_text_count"]
+        facts["raw_small_text"] = e1_ovr["raw_small_text"]
+        facts["raw_small_text_body_count"] = e1_ovr["raw_small_text_body_count"]
+        facts["raw_small_text_body"] = e1_ovr["raw_small_text_body"]
+        facts["raw_min_text_height"] = e1_ovr["raw_min_text_height"]
+        facts["min_text_height"] = e1_ovr["min_text_height"]
+        facts["small_text_body_override"] = {
+            "overridden": True,
+            "override_ids": e1_ovr["override_ids"],
+            "raw_min_text_height": e1_ovr["raw_min_text_height"],
+            "min_text_height": e1_ovr["min_text_height"],
+            "raw_small_text_body_count": e1_ovr["raw_small_text_body_count"],
+            "small_text_body_count": len(eff_small_body),
+        }
+    if dim_layers_frame_ovr:
+        facts["raw_dim_layers_frame"] = dim_layers_frame_ovr["raw_dim_layers_frame"]
+        facts["dim_layers_frame_override"] = dim_layers_frame_ovr
     if dxf_label:
         facts["dxf"] = dxf_label
     with open(outpath, "w", encoding="utf-8") as fh:
@@ -1883,22 +2380,46 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
 def main():
     args = sys.argv[1:]
     if len(args) < 2:
-        raise SystemExit("用法: python audit.py <dxf> <facts.json> [pages.json] [--hw 产品库.json]")
+        raise SystemExit(
+            "用法: python audit.py <dxf> <facts.json> [pages.json] [--hw 产品库.json] "
+            "[--overrides-dir <dir>] [--no-overrides] [--as-of YYYY-MM-DD]"
+        )
     path, outpath = args[0], args[1]
     pages_json, hw_arg, rest = None, None, args[2:]
+    overrides_dir, no_overrides, as_of, file_label = None, False, None, None
     i = 0
     while i < len(rest):
         if rest[i] == "--hw" and i + 1 < len(rest):
             hw_arg = rest[i + 1]
             i += 2
-        elif pages_json is None:
+        elif rest[i] == "--overrides-dir" and i + 1 < len(rest):
+            overrides_dir = rest[i + 1]
+            i += 2
+        elif rest[i] == "--no-overrides":
+            no_overrides = True
+            i += 1
+        elif rest[i] == "--as-of" and i + 1 < len(rest):
+            as_of = rest[i + 1]
+            i += 2
+        elif rest[i] == "--file-label" and i + 1 < len(rest):
+            file_label = rest[i + 1]
+            i += 2
+        elif pages_json is None and not rest[i].startswith("--"):
             pages_json = rest[i]
             i += 1
         else:
             i += 1
 
     doc = ezdxf.readfile(path)
-    analyze(doc, path, outpath, pages_json=pages_json, hw_arg=hw_arg)
+    analyze(
+        doc, path, outpath,
+        pages_json=pages_json,
+        hw_arg=hw_arg,
+        file_label=file_label,
+        overrides_dir=overrides_dir,
+        no_overrides=no_overrides,
+        as_of=as_of,
+    )
 
 
 if __name__ == "__main__":

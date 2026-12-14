@@ -418,7 +418,8 @@ def main():
             src = i.get("src") or ""
             return "图框" in src or "图框" in (i.get("layer") or "")
 
-        small = [i for i in inside if 0 < i["h"] < 60
+        small_min_h = float(facts.get("min_text_height") or 60)
+        small = [i for i in inside if 0 < i["h"] < small_min_h
                  and not i["t"].strip().isdigit() and not is_frame_text(i)]
         small_body = [i for i in small if i.get("page", 1) >= 1]
         phones_all = sorted({PHONE.search(t).group() for t in body if PHONE.search(t)})
@@ -489,6 +490,14 @@ def main():
             order.append(key)
         groups[key].append(p)
 
+    # 读取 facts.json 中已匹配的局部口径覆盖（R6 柜级参数）
+    active_overrides = facts.get("active_overrides") or []
+    tools_dir = os.path.dirname(os.path.abspath(__file__))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import overrides as _ovr
+
+    r6_effects_by_oid = {}
     cabinets = []
     for n, key in enumerate(sorted(order, key=lambda k: groups[k][0]["idx"]), 1):
         pages = groups[key]
@@ -499,18 +508,98 @@ def main():
             for v in p["views"]:
                 if v not in views:
                     views.append(v)
-        flags = view_flags(views)
+        raw_flags = view_flags(views)
         cab_name = pages[0]["cabinet"]
         kind = "cover" if is_cover(cab_name) else "cabinet"
         judgeable = kind == "cabinet" and bool(live)
         door_texts = []
         for p in live:
             door_texts.extend(p.get("door_evidence") or [])
-        has_door, door_assumed = cabinet_has_door(cab_name, door_texts)
-        req = required_views(cab_name, has_door) if judgeable else []
-        missing = [VIEW_CN[k] for k in req if not flags.get(k)] if judgeable else []
+        raw_has_door, raw_door_assumed = cabinet_has_door(cab_name, door_texts)
+        raw_req = required_views(cab_name, raw_has_door) if judgeable else []
+        raw_missing = [VIEW_CN[k] for k in raw_req if not raw_flags.get(k)] if judgeable else []
+        raw_complete = (not raw_missing) if judgeable else None
+
+        # 应用 R6 柜级局部口径覆盖（严格按 cabinet_keywords 过滤，保留双轨原值）
+        flags = dict(raw_flags)
+        has_door, door_assumed = raw_has_door, raw_door_assumed
+        req = list(raw_req)
         side_src = ("侧视图" if "侧视图" in views
                     else ("剖视图" if (SECTION_SUBSTITUTES_SIDE and "剖视图" in views) else ""))
+        applied_exempt_views = []
+        cab_override_ids = []
+
+        if judgeable and active_overrides:
+            live_titles = [p.get("cabinet") or p.get("title") or "" for p in live]
+            r6_ovr = _ovr.match_cabinet_r6_overrides(active_overrides, cab_name, live_titles)
+            low_targets = [t.lower() for t in ([cab_name] + live_titles) if t]
+
+            # 1) force_no_door_keywords：命中柜名/图纸名称时强制 has_door = False
+            if has_door and r6_ovr["force_no_door_keywords"]:
+                for entry in r6_ovr["force_no_door_keywords"]:
+                    kw, oid = entry["value"], entry["override_id"]
+                    if any(kw.lower() in t for t in low_targets):
+                        has_door = False
+                        door_assumed = False
+                        req = required_views(cab_name, False)
+                        if oid not in cab_override_ids:
+                            cab_override_ids.append(oid)
+                        r6_effects_by_oid.setdefault(oid, []).append({
+                            "clause": "R6",
+                            "target": "cabinet:%s" % cab_name,
+                            "cabinet": cab_name,
+                            "pages": [q["idx"] for q in live],
+                            "detail": "柜「%s」命中 force_no_door_keywords「%s」，按无柜门重算必需视图" % (cab_name, kw),
+                        })
+                        break
+
+            # 2) section_substitutes_side：标量覆写当前柜及对应页剖面代侧视开关
+            sec_sub = r6_ovr["section_substitutes_side"]
+            if sec_sub is not None:
+                eff_sec_sub = bool(sec_sub["value"])
+                oid = sec_sub["override_id"]
+                eff_side = ("侧视图" in views) or (eff_sec_sub and "剖视图" in views)
+                flags["side"] = eff_side
+                side_src = ("侧视图" if "侧视图" in views
+                            else ("剖视图" if (eff_sec_sub and "剖视图" in views) else ""))
+                for p in live:
+                    p["side_ok"] = bool(p.get("has_side")) or (eff_sec_sub and bool(p.get("has_section")))
+                    p["side_source"] = ("侧视图" if p.get("has_side")
+                                        else ("剖视图" if (eff_sec_sub and p.get("has_section")) else ""))
+                if eff_side != raw_flags["side"]:
+                    if oid not in cab_override_ids:
+                        cab_override_ids.append(oid)
+                    r6_effects_by_oid.setdefault(oid, []).append({
+                        "clause": "R6",
+                        "target": "cabinet:%s" % cab_name,
+                        "cabinet": cab_name,
+                        "pages": [q["idx"] for q in live],
+                        "detail": "柜「%s」启用 section_substitutes_side=%s（侧视判定 %s -> %s）"
+                                  % (cab_name, eff_sec_sub, raw_flags["side"], eff_side),
+                    })
+
+            # 3) exempt_views：仅剔除允许免除的视图（结构图/剖面图/侧视图）
+            for entry in r6_ovr["exempt_views"]:
+                view_cn, oid = entry["value"], entry["override_id"]
+                if view_cn not in _ovr.ALLOWED_R6_EXEMPT_VIEWS:
+                    continue
+                match_keys = [k for k in req if VIEW_CN.get(k) == view_cn]
+                if match_keys:
+                    req = [k for k in req if VIEW_CN.get(k) != view_cn]
+                    if view_cn not in applied_exempt_views:
+                        applied_exempt_views.append(view_cn)
+                    if oid not in cab_override_ids:
+                        cab_override_ids.append(oid)
+                    r6_effects_by_oid.setdefault(oid, []).append({
+                        "clause": "R6",
+                        "target": "cabinet:%s" % cab_name,
+                        "cabinet": cab_name,
+                        "pages": [q["idx"] for q in live],
+                        "detail": "柜「%s」豁免必需视图「%s」" % (cab_name, view_cn),
+                    })
+
+        missing = [VIEW_CN[k] for k in req if not flags.get(k)] if judgeable else []
+        complete = (not missing) if judgeable else None
 
         # 跨页汇总：每个视图落在哪几页（不假设同页）、重复、标题异常、命名不一致
         view_pages = {}
@@ -558,7 +647,7 @@ def main():
             p["cabinet_missing"] = missing
             p["cabinet_has_door"] = has_door
             p["cabinet_void"] = p["idx"] in void_pages
-        cabinets.append({
+        cab_rec = {
             "no": n,
             "name": cab_name,
             "key": key,
@@ -574,7 +663,7 @@ def main():
             "has": flags,
             "required": [VIEW_CN[k] for k in req],
             "missing": missing,
-            "complete": (not missing) if judgeable else None,
+            "complete": complete,
             "duplicates": duplicates,
             "view_variants": view_variants,
             "naming_inconsistent": naming,
@@ -587,7 +676,15 @@ def main():
             "side_source": side_src,
             "multi_sheet": len(pages) > 1,
             "suspect_multi_cabinet": judgeable and len(pages) > 4,
-        })
+        }
+        if cab_override_ids:
+            cab_rec["raw_required"] = [VIEW_CN[k] for k in raw_req]
+            cab_rec["raw_missing"] = raw_missing
+            cab_rec["raw_complete"] = raw_complete
+            cab_rec["exempt_views"] = applied_exempt_views
+            cab_rec["override_ids"] = cab_override_ids
+            cab_rec["overridden"] = True
+        cabinets.append(cab_rec)
 
     path = os.path.join(outdir, "pages_analysis.json")
     with open(path, "w", encoding="utf-8") as fh:
@@ -613,24 +710,67 @@ def main():
         }, fh, ensure_ascii=False, indent=1)
 
     # ---------- 视图完整性检查结果（人读 + 机读） ----------
+    units = []
+    for c in cabinets:
+        if not c["judgeable"]:
+            continue
+        u = {
+            "no": c["no"], "name": c["name"], "pages": c["pages"],
+            "judged_pages": c["judged_pages"], "void_pages": c["void_pages"],
+            "required": c["required"], "found": c["views"],
+            "view_pages": c["view_pages"], "missing": c["missing"],
+            "complete": c["complete"], "duplicates": c["duplicates"],
+            "view_variants": c["view_variants"],
+            "naming_inconsistent": c["naming_inconsistent"],
+            "face_pages": c["face_pages"],
+            "anomalies": c["anomalies"],
+            "has_door": c["has_door"], "kitchen": c["kitchen"],
+        }
+        if c.get("override_ids"):
+            u["raw_required"] = c["raw_required"]
+            u["raw_missing"] = c["raw_missing"]
+            u["raw_complete"] = c["raw_complete"]
+            u["exempt_views"] = c["exempt_views"]
+            u["override_ids"] = c["override_ids"]
+            u["overridden"] = True
+        units.append(u)
     integrity = {
         "rule": "跨页检索汇总，按图纸名称立检查单元；缺任一必需视图即判不完整",
-        "units": [{"no": c["no"], "name": c["name"], "pages": c["pages"],
-                   "judged_pages": c["judged_pages"], "void_pages": c["void_pages"],
-                   "required": c["required"], "found": c["views"],
-                   "view_pages": c["view_pages"], "missing": c["missing"],
-                   "complete": c["complete"], "duplicates": c["duplicates"],
-                   "view_variants": c["view_variants"],
-                   "naming_inconsistent": c["naming_inconsistent"],
-                   "face_pages": c["face_pages"],
-                   "anomalies": c["anomalies"],
-                   "has_door": c["has_door"], "kitchen": c["kitchen"]}
-                  for c in cabinets if c["judgeable"]],
+        "units": units,
         "unassigned_pages": unassigned,
         "orphan_views": orphan_views,
     }
     with open(os.path.join(outdir, "view-integrity.json"), "w", encoding="utf-8") as fh:
         json.dump(integrity, fh, ensure_ascii=False, indent=1)
+
+    # 回写 R6 实际生效的 applied_effects 到 facts.json（及同目录 facts_summary.json）
+    if active_overrides:
+        changed_facts = False
+        for ovr in active_overrides:
+            if not isinstance(ovr, dict):
+                continue
+            oid = str(ovr.get("id") or "")
+            old_effs = ovr.get("applied_effects") or []
+            kept_effs = [eff for eff in old_effs if not (isinstance(eff, dict) and eff.get("clause") == "R6")]
+            new_r6 = r6_effects_by_oid.get(oid) or []
+            merged_effs = kept_effs + new_r6
+            if merged_effs != old_effs:
+                ovr["applied_effects"] = merged_effs
+                changed_facts = True
+        if changed_facts:
+            facts["active_overrides"] = active_overrides
+            with open(facts_path, "w", encoding="utf-8") as fh:
+                json.dump(facts, fh, ensure_ascii=False, indent=1)
+            summary_path = os.path.join(os.path.dirname(os.path.abspath(facts_path)), "facts_summary.json")
+            if os.path.isfile(summary_path):
+                try:
+                    sm = json.load(open(summary_path, encoding="utf-8"))
+                    if isinstance(sm, dict):
+                        sm["active_overrides"] = active_overrides
+                        with open(summary_path, "w", encoding="utf-8") as fh:
+                            json.dump(sm, fh, ensure_ascii=False, indent=1)
+                except Exception as _ex:
+                    print("facts_summary.json R6 回写失败（忽略）：%s" % _ex)
 
     md = ["# 视图完整性检查结果", "",
           "> 以「图纸名称」为唯一分组依据；同一名称的所有页跨图框合并为一个检查单元。", ""]
@@ -645,6 +785,12 @@ def main():
             "%s（%s）" % (v, "、".join("第%d页" % p for p in u["view_pages"].get(v, [])))
             for v in u["found"]) or "无"))
         md.append("- 缺失：%s" % ("、".join(u["missing"]) if u["missing"] else "无 → 完整"))
+        if u.get("override_ids"):
+            raw_m = "、".join(u.get("raw_missing") or []) or "无"
+            ex_v = "、".join(u.get("exempt_views") or [])
+            extra_ex = ("；豁免视图：%s" % ex_v) if ex_v else ""
+            md.append("- 局部口径覆盖（R6）：规则 %s%s（主标准原缺失：%s）"
+                      % ("、".join(u["override_ids"]), extra_ex, raw_m))
         if u["duplicates"]:
             md.append("- 重复：%s" % "；".join(
                 "%s 出现在 %s" % (d["view"], "、".join("第%d页" % p for p in d["pages"]))

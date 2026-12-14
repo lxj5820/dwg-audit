@@ -2,7 +2,7 @@
 """一键流水线：DWG/DXF → facts.json + 分页矢量图 + pages_analysis.json + cabinets.json。
 
 用法:
-    python run_all.py <图纸.dwg|.dxf> <工作目录> [--force 图框锚点] [--frames "x0,y0,x1,y1;..."] [--hw 产品库.json] [--resume]
+    python run_all.py <图纸.dwg|.dxf> <工作目录> [--force 图框锚点] [--frames "x0,y0,x1,y1;..."] [--hw 产品库.json] [--overrides-dir <dir>] [--no-overrides] [--as-of YYYY-MM-DD] [--resume]
 
 跑完后由调用方按 standards/redlines.md 判定红线，写 <工作目录>/report.json，
 再运行 build_html.py 出报告。
@@ -72,12 +72,22 @@ def main():
         raise SystemExit(__doc__)
     src, outdir = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     extra = sys.argv[3:]
-    # --hw 给 audit.py；--engine 给 dwg2dxf.py；--keep-ole/--resume 全局；其余给 render_pages.py
+    # --hw/--overrides-dir/--no-overrides/--as-of 给 audit.py；--engine 给 dwg2dxf.py；--keep-ole/--resume 全局；其余给 render_pages.py
     render_args, hw, engine, keep_ole, resume = [], None, None, False, False
+    overrides_dir, no_overrides, as_of = None, False, None
     i = 0
     while i < len(extra):
         if extra[i] == "--hw" and i + 1 < len(extra):
             hw = extra[i + 1]
+            i += 2
+        elif extra[i] == "--overrides-dir" and i + 1 < len(extra):
+            overrides_dir = extra[i + 1]
+            i += 2
+        elif extra[i] == "--no-overrides":
+            no_overrides = True
+            i += 1
+        elif extra[i] == "--as-of" and i + 1 < len(extra):
+            as_of = extra[i + 1]
             i += 2
         elif extra[i] == "--engine" and i + 1 < len(extra):
             engine = extra[i + 1]
@@ -199,13 +209,24 @@ def main():
                 import audit
                 audit.analyze(doc, dxf, facts, pages_json=pages_json, hw_arg=hw,
                               file_label=os.path.basename(src),
-                              dxf_label=os.path.basename(dxf))
+                              dxf_label=os.path.basename(dxf),
+                              overrides_dir=overrides_dir,
+                              no_overrides=no_overrides,
+                              as_of=as_of)
                 ok = True
             except Exception as ex:
                 print("      进程内抽取失败，回退子进程：%s" % ex)
         if not ok:
-            run("audit.py", dxf, facts, pages_json,
-                *(["--hw", hw] if hw else []))
+            audit_cli_args = [dxf, facts, pages_json, "--file-label", os.path.basename(src)]
+            if hw:
+                audit_cli_args += ["--hw", hw]
+            if overrides_dir:
+                audit_cli_args += ["--overrides-dir", overrides_dir]
+            if no_overrides:
+                audit_cli_args.append("--no-overrides")
+            if as_of:
+                audit_cli_args += ["--as-of", as_of]
+            run("audit.py", *audit_cli_args)
     done("要素抽取", t0)
 
     _backfill_names(facts, os.path.basename(src), os.path.basename(dxf))

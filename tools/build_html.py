@@ -451,8 +451,26 @@ body{background:#0d0f13;color:#e6e8eb;font:14px/1.6 -apple-system,"Segoe UI","Mi
 .ring .num b{font-size:42px;font-weight:700;line-height:1;letter-spacing:-1px}
 .ring .num span{font-size:11px;color:#8b93a1;margin-top:4px}
 .h-main{flex:1 1 420px;min-width:320px}
+.verdict-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .verdict{display:inline-flex;align-items:center;gap:8px;background:rgba(229,72,77,.14);color:#ff6b70;
  border:1px solid rgba(229,72,77,.35);padding:5px 14px;border-radius:999px;font-size:13px;font-weight:600}
+.policy-badge{display:inline-flex;align-items:center;gap:6px;background:rgba(245,165,36,.16);color:#f5b544;
+ border:1px solid rgba(245,165,36,.42);padding:5px 13px;border-radius:999px;font-size:12.5px;font-weight:600}
+.policy-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.policy-wrap table{min-width:760px;border-left:3px solid #f5a524}
+.policy-id{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:#f5b544;font-weight:600;white-space:nowrap}
+.policy-title{display:block;font-size:11px;color:#8b93a1;font-family:inherit;font-weight:400;margin-top:2px}
+.policy-cl{color:#ffd27d;font-weight:600;white-space:nowrap}
+.policy-exp{color:#9aa3b2;white-space:nowrap;font-variant-numeric:tabular-nums}
+.exp-banner{margin-top:28px;background:rgba(245,165,36,.1);border:1px solid rgba(245,165,36,.42);
+ border-left:4px solid #f5a524;border-radius:11px;padding:15px 18px}
+.exp-banner-h{font-size:13.5px;font-weight:700;color:#f5b544;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+.exp-banner-sub{font-size:12px;color:#c9b48a;margin-bottom:10px;line-height:1.6}
+.exp-list{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.exp-list li{font-size:12px;color:#e6e8eb;background:rgba(20,23,29,.78);border:1px solid rgba(245,165,36,.24);
+ border-radius:7px;padding:8px 12px;line-height:1.6}
+.exp-list li code{color:#f5b544;font-weight:600}
+.exp-list li .exp-meta{color:#9aa3b2;margin-left:6px}
 .filename{font-size:19px;font-weight:600;margin:12px 0 4px;word-break:break-all;line-height:1.4}
 .sub{color:#8b93a1;font-size:13px}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
@@ -1261,6 +1279,72 @@ ZOOM_JS = """
 # 内层出现 </script> 会让解析器提前收尾，整段 JS 变成语法错误，全站图片不显示。
 
 _review_cnt = sum(1 for _p in P if not (VOID_PAGES.get(_p.get("idx")) or {}).get("void"))
+
+# 局部口径覆盖（特批放宽）说明 —— 独立于视觉复核 overrides[]
+POLICY_BADGE = ""
+POLICY_BLOCK = ""
+_povr = R.get("policy_overrides") or []
+if isinstance(_povr, list):
+    _prows = []
+    for _po in _povr:
+        if not isinstance(_po, dict):
+            continue
+        _pid = str(_po.get("id") or "-").strip()
+        _ptitle = str(_po.get("title") or "").strip()
+        _pcl = _po.get("clauses")
+        if isinstance(_pcl, list):
+            _cl_txt = "、".join(str(x).strip() for x in _pcl if str(x).strip()) or "-"
+        else:
+            _cl_txt = str(_pcl or "-").strip() or "-"
+        _id_cell = (f'<span class="policy-id">{e(_pid)}</span>'
+                    + (f'<span class="policy-title">{e(_ptitle)}</span>' if _ptitle else ""))
+        _prows.append(
+            f'<tr><td>{_id_cell}</td>'
+            f'<td class="policy-cl">{e(_cl_txt)}</td>'
+            f'<td class="td-p">{e(str(_po.get("impact") or "-"))}</td>'
+            f'<td>{e(str(_po.get("reason") or "-"))}</td>'
+            f'<td class="cl">{e(str(_po.get("approver") or "-"))}</td>'
+            f'<td class="policy-exp">{e(str(_po.get("expires_at") or "-"))}</td></tr>'
+        )
+    if _prows:
+        POLICY_BADGE = f'<span class="policy-badge">特批口径生效（{len(_prows)} 项）</span>'
+        POLICY_BLOCK = (
+            f'<h2>局部口径覆盖（特批放宽）说明 <span class="cnt">共 {len(_prows)} 项 · 与视觉复核差异分节列示</span></h2>'
+            '<div class="policy-wrap"><table><thead><tr>'
+            '<th style="width:160px">规则 ID</th><th style="width:110px">涉及条款</th>'
+            '<th>放宽说明</th><th>原因</th><th style="width:100px">审批人</th>'
+            '<th style="width:108px">到期日</th></tr></thead>'
+            f'<tbody>{"".join(_prows)}</tbody></table></div>'
+        )
+
+# 已过期且原本会命中当前图纸的局部覆盖提醒（读取同目录 facts.json.override_diagnostics[]）
+EXPIRED_OVERRIDE_BLOCK = ""
+_ovr_diags = FACTS.get("override_diagnostics") or []
+if isinstance(_ovr_diags, list):
+    _exp_hits = [
+        _d for _d in _ovr_diags
+        if isinstance(_d, dict) and _d.get("status") == "expired"
+        and _d.get("scope_matched_if_active") is True
+    ]
+    if _exp_hits:
+        _eitems = []
+        for _d in _exp_hits:
+            _eid = str(_d.get("id") or "-").strip()
+            _etit = str(_d.get("title") or "").strip()
+            _eexp = str(_d.get("expires_at") or "-").strip()
+            _eapp = str(_d.get("approver") or "-").strip()
+            _eitems.append(
+                f'<li><code>{e(_eid)}</code>'
+                + (f' · <b>{e(_etit)}</b>' if _etit else '')
+                + f'<span class="exp-meta">到期日：{e(_eexp)} · 审批人：{e(_eapp)}</span></li>'
+            )
+        EXPIRED_OVERRIDE_BLOCK = (
+            '<div class="exp-banner">'
+            f'<div class="exp-banner-h">⚠ 过期局部口径规则提示（{len(_exp_hits)} 项已失效，本次已按主标准执行）</div>'
+            '<div class="exp-banner-sub">以下局部口径覆盖规则的范围原本会命中本图纸，但均已超过到期日自动失效，本次验收未予放行、已严格按主标准判定。如需继续沿用，请重新发起审批并更新有效期。</div>'
+            f'<ul class="exp-list">{"".join(_eitems)}</ul></div>'
+        )
+
 OVR_BLOCK = ""
 _ovr = R.get("overrides") or []
 if isinstance(_ovr, list):
@@ -1358,7 +1442,10 @@ HTML = f"""<!DOCTYPE html>
   <div class="num"><b style="color:{color}">{score}</b><span>/ 100 分</span></div>
  </div>
  <div class="h-main">
-  <div class="verdict">● {e(R["verdict"])} · {e(R["action"])}</div>
+  <div class="verdict-row">
+   <div class="verdict">● {e(R["verdict"])} · {e(R["action"])}</div>
+   {POLICY_BADGE}
+  </div>
   <div class="filename">{e(R["meta"]["file"])}</div>
   <div class="sub">{e(R["line"])}</div>
   <div class="chips">
@@ -1376,6 +1463,7 @@ HTML = f"""<!DOCTYPE html>
 <div class="wrap">
 <h2>红线命中 <span class="cnt">一票否决，命中即退回</span></h2>
 <div class="grid rl">{rl}</div>
+{POLICY_BLOCK}
 
 <h2>分项得分</h2>
 <div class="bars">{bars}</div>
@@ -1405,6 +1493,7 @@ HTML = f"""<!DOCTYPE html>
     {OVR_BLOCK}
     {MAN_BLOCK}
     {VOID_BLOCK}
+    {EXPIRED_OVERRIDE_BLOCK}
 <div class="foot">
  机检链路：DWG → {ENGINE} → DXF → ezdxf 解析 → 逐页矢量 SVG（单文件模式每页只内联 1 份底图，主题与标注按层切换）。<br>
  置信度高的判定：文字/字高/图层/标注数量/联系方式与栏位归属/图框识别。置信度中：信息栏字段配对、视图齐全性。<br>

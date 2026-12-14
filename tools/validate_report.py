@@ -15,6 +15,7 @@
     0: 通过（可能有非阻断 warning）
     1: 存在硬性错误（违反铁律、禁用红线、分数不一致等）
 """
+import datetime
 import json
 import os
 import re
@@ -163,7 +164,105 @@ def _check_issue_position(idx, it, pages, outdir, errors, warnings):
         warnings.append(f"issues[{idx}] 标注定位预警未执行（{ex.__class__.__name__}: {ex}）")
 
 
-def validate(outdir, report_path=None):
+POLICY_OVERRIDE_STR_REQUIRED = ("id", "impact", "reason", "approver")
+_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+
+
+def _valid_iso_date(val):
+    if not isinstance(val, str):
+        return False
+    m = _ISO_DATE_RE.match(val.strip())
+    if not m:
+        return False
+    try:
+        datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_policy_overrides(data, outdir, errors, warnings, strict=False):
+    """policy_overrides[]：局部口径覆盖留痕（独立于 overrides[] 视觉复核留痕）。
+
+    每条必填：{id, clauses, impact, reason, approver, expires_at}（可选 title）。
+    并交叉核对 facts.json.active_overrides[]（及 cabinets.json[].override_ids）：
+    凡实际生效（applied_effects 非空）却未写入 policy_overrides[] 的规则，
+    默认报 warning，--strict 时升级为 error 阻断。
+    """
+    reported_ids = set()
+    if "policy_overrides" in data and data["policy_overrides"] is not None:
+        pov = data["policy_overrides"]
+        if not isinstance(pov, list):
+            errors.append("policy_overrides 必须是数组")
+        else:
+            for i, po in enumerate(pov):
+                tag = f"policy_overrides[{i}]"
+                if not isinstance(po, dict):
+                    errors.append(f"{tag} 必须是对象")
+                    continue
+                for k in POLICY_OVERRIDE_STR_REQUIRED:
+                    v = po.get(k)
+                    if not isinstance(v, str) or not v.strip():
+                        errors.append(f"{tag} 缺少必填非空字符串字段 {k}")
+                clauses = po.get("clauses")
+                clauses_ok = (
+                    (isinstance(clauses, str) and bool(clauses.strip()))
+                    or (isinstance(clauses, list) and len(clauses) > 0
+                        and all(isinstance(x, str) and bool(x.strip()) for x in clauses))
+                )
+                if not clauses_ok:
+                    errors.append(f"{tag} 缺少必填字段 clauses（须为非空字符串或非空字符串列表）")
+                exp = po.get("expires_at")
+                if not _valid_iso_date(exp):
+                    errors.append(f"{tag} expires_at 必须是合法 YYYY-MM-DD 日期，当前为: {exp!r}")
+                if "title" in po and po["title"] is not None and not isinstance(po["title"], str):
+                    errors.append(f"{tag} 可选字段 title 必须是字符串")
+                pid = po.get("id")
+                if isinstance(pid, str) and pid.strip():
+                    reported_ids.add(pid.strip())
+
+    # 交叉校验 facts.json.active_overrides[]（与 cabinets.json[].override_ids）
+    effective_ids = set()
+    fp = os.path.join(outdir, "facts.json")
+    if os.path.isfile(fp):
+        try:
+            fdata = json.load(open(fp, encoding="utf-8"))
+            if isinstance(fdata, dict):
+                for ovr in (fdata.get("active_overrides") or []):
+                    if not isinstance(ovr, dict):
+                        continue
+                    oid = str(ovr.get("id") or "").strip()
+                    if oid and ovr.get("applied_effects"):
+                        effective_ids.add(oid)
+        except Exception:
+            pass
+
+    cp = os.path.join(outdir, "cabinets.json")
+    if os.path.isfile(cp):
+        try:
+            cdata = json.load(open(cp, encoding="utf-8"))
+            if isinstance(cdata, dict):
+                for cab in (cdata.get("cabinets") or []):
+                    if not isinstance(cab, dict):
+                        continue
+                    for oid in (cab.get("override_ids") or []):
+                        s = str(oid or "").strip()
+                        if s:
+                            effective_ids.add(s)
+        except Exception:
+            pass
+
+    missing = sorted(effective_ids - reported_ids)
+    for eid in missing:
+        msg = (f"policy_overrides 遗漏了实际生效的局部口径覆盖规则 {eid}，"
+               f"请在 report.json.policy_overrides[] 中如实披露")
+        if strict:
+            errors.append(msg)
+        else:
+            warnings.append(msg)
+
+
+def validate(outdir, report_path=None, strict=False):
     """返回 (errors, warnings)。"""
     errors = []
     warnings = []
@@ -342,6 +441,9 @@ def validate(outdir, report_path=None):
     _validate_overrides(data, outdir, redlines if isinstance(redlines, list) else [],
                         issues if isinstance(issues, list) else [], void_pages, total_pages, errors, warnings)
 
+    # 5b. policy_overrides[]（局部口径覆盖留痕，独立于视觉复核 overrides[]）
+    _validate_policy_overrides(data, outdir, errors, warnings, strict=strict)
+
     # 6. verdict / action 与红线、分数一致性
     verdict = str(data.get("verdict", "")).strip()
     action = str(data.get("action", "")).strip()
@@ -363,7 +465,7 @@ def main():
     outdir = os.path.abspath(args[0])
     report_path = os.path.abspath(args[1]) if len(args) >= 2 else None
 
-    errors, warnings = validate(outdir, report_path)
+    errors, warnings = validate(outdir, report_path, strict=strict)
     for w in warnings:
         print(f"[WARN] {w}")
     for e in errors:
