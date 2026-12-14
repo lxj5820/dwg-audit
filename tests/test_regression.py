@@ -362,7 +362,7 @@ def test_validate_report():
     # 负例 1：停用红线 R8 + 引用第 0 页
     bad = _report()
     bad["redlines"] = [{"id": "R8", "where": "第1页", "evidence": "x"}]
-    bad["issues"] = [{"sev": "一般", "clause": "E1", "where": "第0页", "problem": "p", "fix": "f"}]
+    bad["issues"] = [{"sev": "一般", "clause": "E2", "where": "第0页", "problem": "p", "fix": "f"}]
     with open(ok_path, "w", encoding="utf-8") as fh:
         json.dump(bad, fh, ensure_ascii=False)
     errors, _ = validate_report.validate(d)
@@ -838,7 +838,7 @@ def test_r2_contact_boundaries():
 # --------------------------------------------------------------------------
 @case
 def test_r9_r14_template_and_frame():
-    """R9/R14 模板与图框版本：新图框达标/斜杠新版/过旧/无标记、旧图框、无图框块。"""
+    """R9 图框块名与 v2.4.1 R14 停用口径：只认「泛微图框-2026新」，旧版本字样与无版本标记均判 verdict=ok；旧图框/无图框仍命中 R9。"""
     def _run(tag, block_name=None, marker=None):
         d = workdir("tpl-" + tag)
         doc = ezdxf.new("R2010")
@@ -857,25 +857,27 @@ def test_r9_r14_template_and_frame():
     check(t1.get("frame_state") == "new" and t1.get("using_new_frame") is True,
           "R9 新图框「泛微图框-2026新」识别为 frame_state=new", "tpl=%r" % (t1,))
     check(t1.get("version") == "2026.11.24" and t1.get("verdict") == "ok",
-          "R14 最低达标版本 2026.11.24 判 verdict=ok", "tpl=%r" % (t1,))
+          "R9 新图框带版本标记 2026.11.24 正确提取且判 verdict=ok", "tpl=%r" % (t1,))
 
     t2 = _run("slash", "泛微图框-2026新", "泛微-制图模板 2026/12/01更新")
     check(t2.get("frame_state") == "new" and t2.get("version") == "2026/12/01",
-          "R14 斜杠版本写法 2026/12/01 被正确提取", "tpl=%r" % (t2,))
+          "R9 斜杠版本写法 2026/12/01 仍作为参考字段被提取", "tpl=%r" % (t2,))
     check(t2.get("verdict") == "ok",
-          "R14 更高版本 2026/12/01 判 verdict=ok", "tpl=%r" % (t2,))
+          "R9 新图框带 2026/12/01 判 verdict=ok", "tpl=%r" % (t2,))
 
     t3 = _run("oldver", "泛微图框-2026新", "泛微-制图模板 2026.8.17更新")
-    check(t3.get("frame_state") == "new" and t3.get("version") == "2026.8.17",
-          "R14 过旧版本 2026.8.17 被正确提取", "tpl=%r" % (t3,))
-    check(t3.get("verdict") == "模板版本过旧",
-          "R14 过旧版本判 verdict=模板版本过旧", "tpl=%r" % (t3,))
+    check(t3.get("frame_state") == "new" and t3.get("using_new_frame") is True
+          and t3.get("version") == "2026.8.17",
+          "R9 新图框旧版本字样 2026.8.17 保留参考提取且 frame_state=new", "tpl=%r" % (t3,))
+    check(t3.get("verdict") == "ok" and "R14" in (t3.get("rule") or "") and "停用" in (t3.get("rule") or ""),
+          "v2.4.1 R14 已停用：新图框含旧版本字样仍判 verdict=ok", "tpl=%r" % (t3,))
 
     t4 = _run("nomark", "泛微图框-2026新", None)
-    check(t4.get("frame_state") == "new" and t4.get("version") is None,
-          "R14 新图框无版本标记时 version 为 None", "tpl=%r" % (t4,))
-    check(t4.get("verdict") == "未带版本标记",
-          "R14 新图框无版本标记判 verdict=未带版本标记", "tpl=%r" % (t4,))
+    check(t4.get("frame_state") == "new" and t4.get("using_new_frame") is True
+          and t4.get("version") is None and t4.get("version_markers") == [],
+          "R9 新图框无版本标记时 frame_state=new 且 version 为 None", "tpl=%r" % (t4,))
+    check(t4.get("verdict") == "ok",
+          "v2.4.1 R14 已停用：新图框无版本标记判 verdict=ok", "tpl=%r" % (t4,))
 
     t5 = _run("oldframe", "图框-泛微-赵诚1", None)
     check(t5.get("frame_state") == "old" and t5.get("using_new_frame") is False,
@@ -1026,8 +1028,8 @@ def test_r15_r16_material_and_hardware():
 
     hw_nospec = _run_ki(["铰链：百隆"])["五金"]
     check(hw_nospec.get("verdict") == "ok"
-          and bool(hw_nospec.get("no_spec")) and bool(hw_nospec.get("spec_tip")),
-          "R16 缺规格只提示不判红：「铰链：百隆」verdict=ok 且 no_spec/spec_tip 非空",
+          and hw_nospec.get("no_spec") == [] and hw_nospec.get("spec_tip") == "",
+          "R16 v2.4.1 只核厂家/名称不再提示补规格：「铰链：百隆」verdict=ok 且 no_spec=[] / spec_tip=''",
           "hw=%r" % (hw_nospec,))
 
     # 2. match(product)
@@ -1437,7 +1439,7 @@ def _ov_rule(rid="OVR-TEST-001", **kw):
         "id": rid,
         "title": "示例特批规则-%s" % rid,
         "scope": {"customer": ["客户甲"]},
-        "rules": {"E1": {"min_text_height": 50}},
+        "rules": {"R10": {"extra_allowed_dim_layers": ["DIM-示例默认层"]}},
         "reason": "示例项目特批放宽测试说明",
         "approver": "审批人-测试",
         "effective_from": "2026-01-01",
@@ -1524,7 +1526,7 @@ def test_ov_1_governance_and_loading():
     # 合法规则
     _write_json(os.path.join(ov_dir, "01_valid.json"),
                 _ov_rule("OVR-VALID-01", scope={"customer": ["客户甲"]},
-                         rules={"E1": {"min_text_height": 50}}))
+                         rules={"R10": {"extra_allowed_dim_layers": ["DIM-示例特批层"]}}))
 
     # 有效期 > 180 天（2026-01-01 ~ 2026-12-31 = 364 天）→ 记 long_ttl_warning 且仍可加载
     _write_json(os.path.join(ov_dir, "02_long_ttl.json"),
@@ -1623,18 +1625,28 @@ def test_ov_1_governance_and_loading():
     doc = _new_frame_doc()
     msp = doc.modelspace()
     msp.add_blockref("泛微图框-2026新", (0, 0))
+    doc.layers.add("DIM-示例特批层")
+    doc.layers.add("DIM-非标层")
     _add_tb(msp, "客户姓名", "客户甲", 5400, 3800)
     _add_tb(msp, "订单编号", "ZD-100001", 5400, 3600)
-    add_text(msp, "18背板说明", 1200, 2000, h=52.0)
+    d1 = msp.add_linear_dim(base=(900, 900), p1=(900, 1000), p2=(1500, 1000), angle=0,
+                            dxfattribs={"layer": "DIM-示例特批层"})
+    d1.render()
+    d2 = msp.add_linear_dim(base=(2000, 900), p1=(2000, 1000), p2=(2600, 1000), angle=0,
+                            dxfattribs={"layer": "DIM-非标层"})
+    d2.render()
     write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
     facts, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
+    eff_layers = dict(facts.get("dim_layers_frame") or [])
+    raw_layers = dict(facts.get("raw_dim_layers_frame") or [])
     check([o["id"] for o in (facts.get("active_overrides") or [])] == ["OVR-VALID-01"]
-          and facts.get("small_text_body_count") == 0
-          and facts.get("raw_small_text_body_count") == 1,
+          and "DIM-示例特批层" not in eff_layers
+          and eff_layers.get("DIM-非标层") == 1
+          and raw_layers.get("DIM-示例特批层") == 1,
           "OV-1 非法单文件不阻断主流程，同目录合法规则 OVR-VALID-01 端到端正常生效",
-          "active=%r small=%r raw_small=%r" % (
+          "active=%r eff=%r raw=%r" % (
               [o["id"] for o in (facts.get("active_overrides") or [])],
-              facts.get("small_text_body_count"), facts.get("raw_small_text_body_count")))
+              eff_layers, raw_layers))
 
 
 # --------------------------------------------------------------------------
@@ -1647,14 +1659,14 @@ def test_ov_1b_top_keys_and_optional_meta():
     ov_dir = os.path.join(d, "overrides")
     os.makedirs(ov_dir, exist_ok=True)
 
-    # 1. 同目录合法对照规则（命中 客户甲，E1=50），用于验证非法单文件不阻断同目录其余合法规则
+    # 1. 同目录合法对照规则（命中 客户甲，R10 放行 DIM-合法特批层），用于验证非法单文件不阻断同目录其余合法规则
     _write_json(os.path.join(ov_dir, "01_valid_base.json"),
                 _ov_rule("OVR-TOP-VALID", scope={"customer": ["客户甲"]},
-                         rules={"E1": {"min_text_height": 50}}))
+                         rules={"R10": {"extra_allowed_dim_layers": ["DIM-合法特批层"]}}))
 
     # 2. 可选元字段合法正例：ticket / $comment / $schema 均为合法字符串 → 正常通过加载
     meta_str = _ov_rule("OVR-META-STR", scope={"project": ["示例楼盘A"]},
-                        rules={"E1": {"min_text_height": 50}})
+                        rules={"R10": {"extra_allowed_dim_layers": ["DIM-元字段A"]}})
     meta_str.update({
         "ticket": "T-1001",
         "$comment": "测试说明",
@@ -1664,7 +1676,7 @@ def test_ov_1b_top_keys_and_optional_meta():
 
     # 3. 可选元字段合法正例：ticket / $comment / $schema 均为 null → 正常通过加载
     meta_null = _ov_rule("OVR-META-NULL", scope={"customer": ["客户乙"]},
-                         rules={"E1": {"min_text_height": 50}})
+                         rules={"R10": {"extra_allowed_dim_layers": ["DIM-元字段B"]}})
     meta_null.update({
         "ticket": None,
         "$comment": None,
@@ -1674,14 +1686,14 @@ def test_ov_1b_top_keys_and_optional_meta():
 
     # 4. 顶层误拼 "enable": false（未写 enabled）→ 必须单文件拒载（unknown_top_key），绝不可静默按默认 enabled=true 生效
     typo_enable = _ov_rule("OVR-TYPO-ENABLE", scope={"customer": ["客户甲"]},
-                           rules={"E1": {"min_text_height": 45}})
+                           rules={"R10": {"extra_allowed_dim_layers": ["DIM-误拼禁用层"]}})
     typo_enable.pop("enabled", None)
     typo_enable["enable"] = False
     _write_json(os.path.join(ov_dir, "10_typo_enable.json"), typo_enable)
 
     # 5. 顶层任意未知键 "unknown_top_key": 1 → 单文件拒载（unknown_top_key）
     unk_top = _ov_rule("OVR-UNK-TOP", scope={"customer": ["客户甲"]},
-                       rules={"E1": {"min_text_height": 45}})
+                       rules={"R10": {"extra_allowed_dim_layers": ["DIM-未知键层"]}})
     unk_top["unknown_top_key"] = 1
     _write_json(os.path.join(ov_dir, "11_unknown_top.json"), unk_top)
 
@@ -1728,26 +1740,33 @@ def test_ov_1b_top_keys_and_optional_meta():
               "OV-1b 单文件拒载（%s）→ status=invalid / code=%s" % (desc, exp_code),
               "diag=%r" % (dg,))
 
-    # 7. 端到端验证：误拼 "enable": false（配 E1=45）不得静默生效，且同目录 OVR-TOP-VALID（E1=50）不受阻断
+    # 7. 端到端验证：误拼 "enable": false（配 DIM-误拼禁用层）不得静默生效，且同目录 OVR-TOP-VALID（DIM-合法特批层）不受阻断
     doc = _new_frame_doc()
     msp = doc.modelspace()
     msp.add_blockref("泛微图框-2026新", (0, 0))
+    doc.layers.add("DIM-合法特批层")
+    doc.layers.add("DIM-误拼禁用层")
     _add_tb(msp, "客户姓名", "客户甲", 5400, 3800)
     _add_tb(msp, "订单编号", "ZD-100001", 5400, 3600)
-    add_text(msp, "字高52合法放行", 1200, 2200, h=52.0)
-    add_text(msp, "字高48不可误放行", 1200, 2000, h=48.0)
+    d1 = msp.add_linear_dim(base=(900, 900), p1=(900, 1000), p2=(1500, 1000), angle=0,
+                            dxfattribs={"layer": "DIM-合法特批层"})
+    d1.render()
+    d2 = msp.add_linear_dim(base=(2000, 900), p1=(2000, 1000), p2=(2600, 1000), angle=0,
+                            dxfattribs={"layer": "DIM-误拼禁用层"})
+    d2.render()
     write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
     facts, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
     active_ids = [o["id"] for o in (facts.get("active_overrides") or [])]
     fact_diags_by_file = {dg.get("file"): dg for dg in (facts.get("override_diagnostics") or [])}
+    eff_layers = dict(facts.get("dim_layers_frame") or [])
+    raw_layers = dict(facts.get("raw_dim_layers_frame") or [])
     check(active_ids == ["OVR-TOP-VALID"]
-          and facts.get("min_text_height") == 50.0
-          and facts.get("small_text_body_count") == 1
-          and facts.get("raw_small_text_body_count") == 2,
-          "OV-1b 端到端：误拼 enable=false 未静默生效（字高 48 仍判小字），同目录合法规则 OVR-TOP-VALID 正常生效",
-          "active=%r min_h=%r small=%r raw_small=%r" % (
-              active_ids, facts.get("min_text_height"),
-              facts.get("small_text_body_count"), facts.get("raw_small_text_body_count")))
+          and "DIM-合法特批层" not in eff_layers
+          and eff_layers.get("DIM-误拼禁用层") == 1
+          and raw_layers.get("DIM-合法特批层") == 1
+          and raw_layers.get("DIM-误拼禁用层") == 1,
+          "OV-1b 端到端：误拼 enable=false 未静默生效（DIM-误拼禁用层仍留存），同目录合法规则 OVR-TOP-VALID 正常生效",
+          "active=%r eff=%r raw=%r" % (active_ids, eff_layers, raw_layers))
     dg_typo = fact_diags_by_file.get("10_typo_enable.json") or {}
     check(dg_typo.get("status") == "invalid" and dg_typo.get("code") == "unknown_top_key",
           "OV-1b 端到端 facts.override_diagnostics 记录误拼 enable=false 的 unknown_top_key 拒载诊断",
@@ -1783,12 +1802,8 @@ def test_ov_2_blacklist_and_param_bounds():
     for idx, (fn, rules_obj, _) in enumerate(blacklist_cases, 1):
         _write_json(os.path.join(ov_dir, fn), _ov_rule("OVR-BL-%02d" % idx, rules=rules_obj))
 
-    # 2. 参数越界：E1、R6.exempt_views、R13 regex、R14 无 R9 联动
+    # 2. 参数越界：R6.exempt_views、R13 regex（已停用 E1/R14 的平滑兼容由 v2.4.1 专项用例覆盖）
     bound_cases = [
-        ("bd_e1_low.json", _ov_rule("OVR-E1-LOW", rules={"E1": {"min_text_height": 39}}),
-         "invalid_e1_range", "E1.min_text_height=39 低于下限 40"),
-        ("bd_e1_high.json", _ov_rule("OVR-E1-HIGH", rules={"E1": {"min_text_height": 61}}),
-         "invalid_e1_range", "E1.min_text_height=61 高于上限 60"),
         ("bd_r6_top_cn.json", _ov_rule("OVR-R6-TOP1", scope={"cabinet_keywords": ["主卧衣柜"]},
                                        rules={"R6": {"exempt_views": ["俯视图"]}}),
          "invalid_r6_exempt_views", "R6.exempt_views 禁止免除俯视图"),
@@ -1813,18 +1828,18 @@ def test_ov_2_blacklist_and_param_bounds():
         ("bd_r13_redos.json", _ov_rule("OVR-R13-REDOS", rules={"R13": {"extra_order_patterns": [
             {"regex": "(a+)+$", "label": "嵌套量词"}]}}),
          "invalid_r13_regex", "R13 ReDoS 嵌套量词 (a+)+$"),
-        ("bd_r14_no_r9.json", _ov_rule("OVR-R14-NOR9",
-                                       rules={"R14": {"allow_missing_version_marker": True}}),
-         "r14_requires_r9", "R14.allow_missing_version_marker 未同配 R9.allow_frame_blocks"),
     ]
     for fn, obj, _, _ in bound_cases:
         _write_json(os.path.join(ov_dir, fn), obj)
 
-    # 边界正例：E1=40 与 E1=60 均应通过
-    _write_json(os.path.join(ov_dir, "ok_e1_40.json"),
-                _ov_rule("OVR-E1-40", rules={"E1": {"min_text_height": 40}}))
-    _write_json(os.path.join(ov_dir, "ok_e1_60.json"),
-                _ov_rule("OVR-E1-60", rules={"E1": {"min_text_height": 60}}))
+    # 边界正例：R6.exempt_views（窄 scope + 合法视图）与 R13 合法扩展正则均应通过
+    _write_json(os.path.join(ov_dir, "ok_r6_sect.json"),
+                _ov_rule("OVR-OK-R6", scope={"cabinet_keywords": ["主卧衣柜"]},
+                         rules={"R6": {"exempt_views": ["剖面图"]}}))
+    _write_json(os.path.join(ov_dir, "ok_r13_pat.json"),
+                _ov_rule("OVR-OK-R13", scope={"customer": ["客户甲"]},
+                         rules={"R13": {"extra_order_patterns": [
+                             {"regex": r"^XM-\d{6}$", "label": "示例项目号"}]}}))
 
     cands, diags = overrides.load_overrides(
         overrides_dir=ov_dir, as_of="2026-03-15", warn_stdout=False
@@ -1844,8 +1859,8 @@ def test_ov_2_blacklist_and_param_bounds():
               "OV-2 参数越界静态拒载（%s）→ invalid / %s" % (desc, exp_code),
               "diag=%r" % (dg,))
 
-    check(cand_ids == {"OVR-E1-40", "OVR-E1-60"},
-          "OV-2 边界值 E1.min_text_height=40 与 60 合法通过，其余黑名单/越界全拦截",
+    check(cand_ids == {"OVR-OK-R6", "OVR-OK-R13"},
+          "OV-2 合法边界正例 R6.exempt_views(窄 scope) 与 R13 扩展正则通过，其余黑名单/越界全拦截",
           "cand_ids=%r" % (sorted(cand_ids),))
 
     # 3. 运行时底线（audit.analyze 端到端）
@@ -1856,7 +1871,6 @@ def test_ov_2_blacklist_and_param_bounds():
         scope={"customer": ["客户甲"]},
         rules={
             "R9": {"allow_frame_blocks": ["图框-示例旧版"]},
-            "R14": {"min_template_version": "2026.01.01", "allow_missing_version_marker": True},
             "R13": {"extra_order_patterns": [{"regex": r"^XM-\d{6}$", "label": "示例项目号"}]},
             "R16": {
                 "extra_brands": {"铰链": ["示例特批牌"]},
@@ -1866,7 +1880,7 @@ def test_ov_2_blacklist_and_param_bounds():
         },
     ))
 
-    # 3a. 无图框块（frame_state=="none"）即使配了 R9/R14 覆盖也绝不放行
+    # 3a. 无图框块（frame_state=="none"）即使配了 R9 覆盖也绝不放行
     d_noframe = os.path.join(d, "rt_noframe")
     os.makedirs(d_noframe, exist_ok=True)
     doc_nf = _new_frame_doc(block_name="普通构件块", marker=None)
@@ -1881,7 +1895,7 @@ def test_ov_2_blacklist_and_param_bounds():
     tpl_nf = f_nf.get("template") or {}
     check(tpl_nf.get("frame_state") == "none" and tpl_nf.get("verdict") == "无图框块"
           and not tpl_nf.get("overridden"),
-          "OV-2 运行时底线：配了 R9/R14 覆盖时无图框块 (frame_state=none) 绝不放行",
+          "OV-2 运行时底线：配了 R9 覆盖时无图框块 (frame_state=none) 绝不放行",
           "template=%r" % (tpl_nf,))
 
     # 3b. 空白订单号绝不放宽 + 信息栏完全无五金 (no_items) 绝不放行
@@ -1924,11 +1938,11 @@ def test_ov_3_ttl_fail_closed_and_cli():
     ov_dir = os.path.join(d, "custom_overrides")
     os.makedirs(ov_dir, exist_ok=True)
 
-    # 规则 1：2026-03-01 ~ 2026-03-31 生效（命中 客户甲）
+    # 规则 1：2026-03-01 ~ 2026-03-31 生效（命中 客户甲，放行 DIM-特批层）
     _write_json(os.path.join(ov_dir, "r_match.json"), _ov_rule(
         "OVR-TTL-MATCH",
         scope={"customer": ["客户甲"]},
-        rules={"E1": {"min_text_height": 50}},
+        rules={"R10": {"extra_allowed_dim_layers": ["DIM-特批层"]}},
         effective_from="2026-03-01",
         expires_at="2026-03-31",
     ))
@@ -1936,7 +1950,7 @@ def test_ov_3_ttl_fail_closed_and_cli():
     _write_json(os.path.join(ov_dir, "r_other.json"), _ov_rule(
         "OVR-TTL-OTHER",
         scope={"customer": ["客户乙"]},
-        rules={"E1": {"min_text_height": 50}},
+        rules={"R10": {"extra_allowed_dim_layers": ["DIM-特批层"]}},
         effective_from="2026-03-01",
         expires_at="2026-03-31",
     ))
@@ -1944,29 +1958,35 @@ def test_ov_3_ttl_fail_closed_and_cli():
     _write_json(os.path.join(ov_dir, "r_disabled.json"), _ov_rule(
         "OVR-DISABLED",
         scope={"customer": ["客户甲"]},
-        rules={"E1": {"min_text_height": 45}},
+        rules={"R10": {"extra_allowed_dim_layers": ["DIM-禁用层"]}},
         effective_from="2026-01-01",
         expires_at="2026-06-01",
         enabled=False,
     ))
 
-    # 构造合成 DXF：客户甲 + 正文字高 52（主标准算小字，E1=50 放行）
+    # 构造合成 DXF：客户甲 + 图框内标注落在 DIM-特批层（主标准留存，R10 特批放行）
     doc = _new_frame_doc()
     msp = doc.modelspace()
     msp.add_blockref("泛微图框-2026新", (0, 0))
+    doc.layers.add("DIM-特批层")
     _add_tb(msp, "客户姓名", "客户甲", 5400, 3850)
     _add_tb(msp, "订单编号", "ZD-100001", 5400, 3650)
-    add_text(msp, "18背板说明", 1200, 2000, h=52.0)
+    d_ttl = msp.add_linear_dim(base=(900, 900), p1=(900, 1000), p2=(1500, 1000), angle=0,
+                               dxfattribs={"layer": "DIM-特批层"})
+    d_ttl.render()
 
     dxf_path = os.path.join(d, "drawing.dxf")
     doc.saveas(dxf_path)
     pages_json = write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
 
+    def _has_dim_layer(facts_obj, layer_name):
+        return layer_name in dict(facts_obj.get("dim_layers_frame") or [])
+
     # 1. 函数参数验证三时点：生效前 / 有效期内 / 过期后
     f_before, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-02-28")
     diags_b = {dg["id"]: dg for dg in (f_before.get("override_diagnostics") or [])}
     check((f_before.get("active_overrides") or []) == []
-          and f_before.get("small_text_body_count") == 1
+          and _has_dim_layer(f_before, "DIM-特批层")
           and (diags_b.get("OVR-TTL-MATCH") or {}).get("status") == "not_yet_effective",
           "OV-3 生效前（2026-02-28）判 not_yet_effective 且不放行主标准",
           "active=%r diag=%r" % (f_before.get("active_overrides"), diags_b.get("OVR-TTL-MATCH")))
@@ -1976,20 +1996,21 @@ def test_ov_3_ttl_fail_closed_and_cli():
 
     f_active, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
     check([o["id"] for o in (f_active.get("active_overrides") or [])] == ["OVR-TTL-MATCH"]
-          and f_active.get("small_text_body_count") == 0
-          and f_active.get("raw_small_text_body_count") == 1,
-          "OV-3 有效期内（2026-03-15）仅 OVR-TTL-MATCH 生效，字高 52 放行",
-          "active=%r small=%r" % ([o["id"] for o in (f_active.get("active_overrides") or [])],
-                                  f_active.get("small_text_body_count")))
+          and not _has_dim_layer(f_active, "DIM-特批层")
+          and dict(f_active.get("raw_dim_layers_frame") or {}).get("DIM-特批层") == 1,
+          "OV-3 有效期内（2026-03-15）仅 OVR-TTL-MATCH 生效，DIM-特批层放行且保留双轨原统计",
+          "active=%r eff=%r raw=%r" % ([o["id"] for o in (f_active.get("active_overrides") or [])],
+                                       f_active.get("dim_layers_frame"),
+                                       f_active.get("raw_dim_layers_frame")))
 
     f_exp, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-04-01")
     diags_e = {dg["id"]: dg for dg in (f_exp.get("override_diagnostics") or [])}
     dg_m = diags_e.get("OVR-TTL-MATCH") or {}
     dg_o = diags_e.get("OVR-TTL-OTHER") or {}
     check((f_exp.get("active_overrides") or []) == []
-          and f_exp.get("small_text_body_count") == 1,
+          and _has_dim_layer(f_exp, "DIM-特批层"),
           "OV-3 过期后（2026-04-01）Fail-Closed 自动失效，恢复主标准",
-          "active=%r small=%r" % (f_exp.get("active_overrides"), f_exp.get("small_text_body_count")))
+          "active=%r eff=%r" % (f_exp.get("active_overrides"), f_exp.get("dim_layers_frame")))
     check(dg_m.get("status") == "expired" and dg_m.get("scope_matched_if_active") is True,
           "OV-3 过期规则 scope 命中当前图纸时记录 expired 且 scope_matched_if_active=True",
           "diag=%r" % (dg_m,))
@@ -2001,11 +2022,11 @@ def test_ov_3_ttl_fail_closed_and_cli():
     f_no, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, no_overrides=True, as_of="2026-03-15")
     check((f_no.get("active_overrides") or []) == []
           and (f_no.get("override_diagnostics") or []) == []
-          and f_no.get("small_text_body_count") == 1,
+          and _has_dim_layer(f_no, "DIM-特批层"),
           "OV-3 no_overrides=True 强制忽略所有规则与诊断，走纯主标准",
-          "active=%r diags=%r small=%r" % (f_no.get("active_overrides"),
-                                           f_no.get("override_diagnostics"),
-                                           f_no.get("small_text_body_count")))
+          "active=%r diags=%r eff=%r" % (f_no.get("active_overrides"),
+                                         f_no.get("override_diagnostics"),
+                                         f_no.get("dim_layers_frame")))
 
     # 3. CLI 入口实跑（tools/audit.py --overrides-dir / --as-of 三时点 / --no-overrides）
     audit_py = os.path.join(ROOT, "tools", "audit.py")
@@ -2023,7 +2044,7 @@ def test_ov_3_ttl_fail_closed_and_cli():
         d0 = {dg["id"]: dg for dg in (c0.get("override_diagnostics") or [])}
         check((c0.get("active_overrides") or []) == []
               and (d0.get("OVR-TTL-MATCH") or {}).get("status") == "not_yet_effective"
-              and c0.get("small_text_body_count") == 1,
+              and _has_dim_layer(c0, "DIM-特批层"),
               "OV-3 CLI --as-of 生效前判 not_yet_effective 且走主标准",
               "active=%r diag=%r" % (c0.get("active_overrides"), d0.get("OVR-TTL-MATCH")))
 
@@ -2039,10 +2060,10 @@ def test_ov_3_ttl_fail_closed_and_cli():
     if cp1.returncode == 0 and os.path.isfile(cli_active_out):
         c1 = json.load(open(cli_active_out, encoding="utf-8"))
         check([o["id"] for o in (c1.get("active_overrides") or [])] == ["OVR-TTL-MATCH"]
-              and c1.get("small_text_body_count") == 0,
+              and not _has_dim_layer(c1, "DIM-特批层"),
               "OV-3 CLI --overrides-dir + --as-of 到期当日仍确定性生效",
-              "active=%r small=%r" % ([o["id"] for o in (c1.get("active_overrides") or [])],
-                                      c1.get("small_text_body_count")))
+              "active=%r eff=%r" % ([o["id"] for o in (c1.get("active_overrides") or [])],
+                                    c1.get("dim_layers_frame")))
 
     cli_exp_out = os.path.join(d, "cli_exp_facts.json")
     cp_exp = subprocess.run(
@@ -2059,7 +2080,7 @@ def test_ov_3_ttl_fail_closed_and_cli():
         check((ce.get("active_overrides") or []) == []
               and (de.get("OVR-TTL-MATCH") or {}).get("status") == "expired"
               and (de.get("OVR-TTL-MATCH") or {}).get("scope_matched_if_active") is True
-              and ce.get("small_text_body_count") == 1,
+              and _has_dim_layer(ce, "DIM-特批层"),
               "OV-3 CLI --as-of 过期后 Fail-Closed 失效并记录 scope_matched_if_active=True",
               "active=%r diag=%r" % (ce.get("active_overrides"), de.get("OVR-TTL-MATCH")))
 
@@ -2074,9 +2095,9 @@ def test_ov_3_ttl_fail_closed_and_cli():
           "rc=%r stderr=%r" % (cp2.returncode, cp2.stderr[:300]))
     if cp2.returncode == 0 and os.path.isfile(cli_no_out):
         c2 = json.load(open(cli_no_out, encoding="utf-8"))
-        check((c2.get("active_overrides") or []) == [] and c2.get("small_text_body_count") == 1,
+        check((c2.get("active_overrides") or []) == [] and _has_dim_layer(c2, "DIM-特批层"),
               "OV-3 CLI --no-overrides 强制屏蔽覆盖规则，走纯主标准",
-              "active=%r small=%r" % (c2.get("active_overrides"), c2.get("small_text_body_count")))
+              "active=%r eff=%r" % (c2.get("active_overrides"), c2.get("dim_layers_frame")))
 
 
 # --------------------------------------------------------------------------
@@ -2172,7 +2193,7 @@ def test_ov_4_scope_isolation_and_priority():
         ("OVR-LIVE-OK", {"customer": ["客户正常"]}),
     ):
         _write_json(os.path.join(iso_ov_dir, "%s.json" % rid),
-                    _ov_rule(rid, scope=sc, rules={"E1": {"min_text_height": 50}}))
+                    _ov_rule(rid, scope=sc, rules={"R10": {"extra_allowed_dim_layers": ["DIM-隔离层"]}}))
 
     f_iso, _ = _analyze_ov(doc, d, overrides_dir=iso_ov_dir, as_of="2026-03-15",
                            file_label="正常测试图.dxf")
@@ -2181,7 +2202,7 @@ def test_ov_4_scope_isolation_and_priority():
           "OV-4 原图区 (page==0) 与打叉作废页文字绝不触发 scope，仅正常页规则命中",
           "active_overrides=%r" % (active_iso,))
 
-    # 3. 优先级排序与集合/标量合并语义
+    # 3. 优先级排序与集合/标量合并语义（标量使用有效规则 R6.section_substitutes_side）
     prio_dir = os.path.join(d, "prio_overrides")
     os.makedirs(prio_dir, exist_ok=True)
     specs = [
@@ -2189,8 +2210,7 @@ def test_ov_4_scope_isolation_and_priority():
         _ov_rule("OVR-P-ORD", scope={"order_no": ["ZD-100001"]}, priority=0,
                  effective_from="2026-01-01",
                  rules={
-                     "E1": {"min_text_height": 48},
-                     "R14": {"min_template_version": "2026.09.01"},
+                     "R6": {"section_substitutes_side": True},
                      "R9": {"allow_frame_blocks": ["图框-示例旧版A"]},
                      "R16": {"extra_brands": {"铰链": ["品牌甲"]}},
                      "R10": {"extra_allowed_dim_layers": ["DIM-示例A"]},
@@ -2199,8 +2219,7 @@ def test_ov_4_scope_isolation_and_priority():
         _ov_rule("OVR-P-CUST-HI", scope={"customer": ["客户甲"]}, priority=10,
                  effective_from="2026-01-01",
                  rules={
-                     "E1": {"min_text_height": 52},
-                     "R14": {"min_template_version": "2026.08.01"},
+                     "R6": {"section_substitutes_side": False},
                      "R9": {"allow_frame_blocks": ["图框-示例旧版B"]},
                      "R16": {"extra_brands": {"铰链": ["品牌乙"]}},
                      "R10": {"extra_allowed_dim_layers": ["DIM-示例B"]},
@@ -2208,22 +2227,22 @@ def test_ov_4_scope_isolation_and_priority():
         # 同权重 (+40)、同 priority=5、较新 effective_from 胜过较旧
         _ov_rule("OVR-P-PROJ-NEW", scope={"project": ["示例楼盘A"]}, priority=5,
                  effective_from="2026-02-15",
-                 rules={"E1": {"min_text_height": 54}}),
+                 rules={"R6": {"section_substitutes_side": False}}),
         # 同权重 (+40)、同 priority=5、同 effective_from，id 字典序升序（A 在 B 前）
         _ov_rule("OVR-P-PROJ-OLD-A", scope={"project": ["示例楼盘A"]}, priority=5,
                  effective_from="2026-01-10",
-                 rules={"E1": {"min_text_height": 55}}),
+                 rules={"R6": {"section_substitutes_side": True}}),
         _ov_rule("OVR-P-PROJ-OLD-B", scope={"project": ["示例楼盘A"]}, priority=5,
                  effective_from="2026-01-10",
-                 rules={"E1": {"min_text_height": 56}}),
+                 rules={"R6": {"section_substitutes_side": False}}),
         # order_prefix (+20)
         _ov_rule("OVR-P-PREF", scope={"order_prefix": ["ZD-"]}, priority=99,
                  effective_from="2026-03-01",
-                 rules={"E1": {"min_text_height": 58}}),
+                 rules={"R6": {"section_substitutes_side": True}}),
         # cabinet_keywords (+10)
         _ov_rule("OVR-P-CAB", scope={"cabinet_keywords": ["衣柜"]}, priority=999,
                  effective_from="2026-03-10",
-                 rules={"E1": {"min_text_height": 59}}),
+                 rules={"R6": {"section_substitutes_side": False}}),
     ]
     for sp in specs:
         _write_json(os.path.join(prio_dir, "%s.json" % sp["id"]), sp)
@@ -2259,20 +2278,20 @@ def test_ov_4_scope_isolation_and_priority():
         ("DIM-示例A", "OVR-P-ORD"), ("DIM-示例B", "OVR-P-CUST-HI")
     }, "OV-4 集合类 R10.extra_allowed_dim_layers 取并集且保留来源 override_id", "r10=%r" % (r10_merged,))
 
-    # 标量类高优胜出并记 shadowed_by
+    # 标量类高优胜出并记 shadowed_by（R6.section_substitutes_side）
     scalars = merged_p.get("scalars") or {}
-    e1_sc = scalars.get("E1.min_text_height") or {}
-    r14_sc = scalars.get("R14.min_template_version") or {}
+    r6_sc = scalars.get("R6.section_substitutes_side") or {}
     by_id = {o["id"]: o for o in active_p}
-    check(e1_sc.get("value") == 48 and e1_sc.get("override_id") == "OVR-P-ORD"
-          and len(e1_sc.get("shadowed") or []) == 6,
-          "OV-4 标量 E1.min_text_height 高优胜出 (48 / OVR-P-ORD) 且其余 6 条记入 shadowed",
-          "e1_sc=%r" % (e1_sc,))
-    check(r14_sc.get("value") == "2026.09.01" and r14_sc.get("override_id") == "OVR-P-ORD"
-          and (by_id["OVR-P-CUST-HI"].get("shadowed_by") or {}).get("R14.min_template_version") == "OVR-P-ORD"
-          and (by_id["OVR-P-CUST-HI"].get("shadowed_by") or {}).get("E1.min_text_height") == "OVR-P-ORD",
-          "OV-4 标量 R14/E1 被遮蔽规则在 active_overrides[].shadowed_by 中准确溯源胜出者 ID",
-          "cust_hi_shadowed=%r r14_sc=%r" % (by_id["OVR-P-CUST-HI"].get("shadowed_by"), r14_sc))
+    check(r6_sc.get("value") is True and r6_sc.get("override_id") == "OVR-P-ORD"
+          and len(r6_sc.get("shadowed") or []) == 6,
+          "OV-4 标量 R6.section_substitutes_side 高优胜出 (True / OVR-P-ORD) 且其余 6 条记入 shadowed",
+          "r6_sc=%r" % (r6_sc,))
+    check((by_id["OVR-P-CUST-HI"].get("shadowed_by") or {}).get("R6.section_substitutes_side") == "OVR-P-ORD"
+          and (by_id["OVR-P-CAB"].get("shadowed_by") or {}).get("R6.section_substitutes_side") == "OVR-P-ORD"
+          and not by_id["OVR-P-ORD"].get("shadowed_by"),
+          "OV-4 标量 R6.section_substitutes_side 被遮蔽规则在 active_overrides[].shadowed_by 中准确溯源胜出者 ID",
+          "cust_hi_shadowed=%r cab_shadowed=%r" % (
+              by_id["OVR-P-CUST-HI"].get("shadowed_by"), by_id["OVR-P-CAB"].get("shadowed_by")))
 
 
 # --------------------------------------------------------------------------
@@ -2280,18 +2299,17 @@ def test_ov_4_scope_isolation_and_priority():
 # --------------------------------------------------------------------------
 @case
 def test_ov_5_audit_dual_track_effects():
-    """OV-5 audit.analyze 端到端双轨留痕：R9/R14(旧版+缺标记)/R13/R16(品牌+产品+hint)/R10/E1 及 facts_summary 同步。"""
+    """OV-5 audit.analyze 端到端双轨留痕：R9/R13/R16(品牌+产品+hint)/R10 及 facts_summary 同步（v2.4.1 口径）。"""
     d = workdir("ov5-audit")
     ov_dir = os.path.join(d, "overrides")
     os.makedirs(ov_dir, exist_ok=True)
 
-    # 规则 1：覆盖 R9 + R14(allow_missing_version_marker) + R13 + R16(三类) + R10 + E1
+    # 规则 1：覆盖 R9 + R13 + R16(三类) + R10
     _write_json(os.path.join(ov_dir, "ov_main.json"), _ov_rule(
         "OVR-E2E-MAIN",
         scope={"customer": ["示例户主甲"]},
         rules={
             "R9": {"allow_frame_blocks": ["图框-示例旧版"]},
-            "R14": {"allow_missing_version_marker": True},
             "R13": {"extra_order_patterns": [{"regex": r"^XM-\d{6}$", "label": "示例项目单号"}]},
             "R16": {
                 "extra_brands": {"铰链": ["示例特批牌"]},
@@ -2299,19 +2317,18 @@ def test_ov_5_audit_dual_track_effects():
                 "hint_categories": ["抽轨"],
             },
             "R10": {"extra_allowed_dim_layers": ["DIM-特批层"]},
-            "E1": {"min_text_height": 50},
         },
     ))
-    # 一条已过期但 scope 命中的规则，用于验证 facts_summary.override_diagnostics 同步
+    # 一条已过期但 scope 命中的有效规则，用于验证 facts_summary.override_diagnostics 同步
     _write_json(os.path.join(ov_dir, "ov_expired.json"), _ov_rule(
         "OVR-E2E-EXPIRED",
         scope={"customer": ["示例户主甲"]},
-        rules={"E1": {"min_text_height": 45}},
+        rules={"R10": {"extra_allowed_dim_layers": ["DIM-过期层"]}},
         effective_from="2026-01-01",
         expires_at="2026-02-01",
     ))
 
-    # 合成 DXF-A：旧图框无版本标记 + XM-100001 + 3 项非标五金 + 2 层标注 + 字高 52/45 正文
+    # 合成 DXF-A：旧图框无版本标记 + XM-100001 + 3 项非标五金 + 2 层标注 + 正文文字
     d_a = os.path.join(d, "case_a")
     os.makedirs(d_a, exist_ok=True)
     doc_a = _new_frame_doc(block_name="图框-示例旧版", marker=None)
@@ -2343,19 +2360,19 @@ def test_ov_5_audit_dual_track_effects():
                                 dxfattribs={"layer": "DIM-非标层"})
     dim2.render()
 
-    # 正文文字：字高 52（E1=50 放行）和字高 45（仍算小字）
-    add_text(msp_a, "字高52正文放行", 1000, 2200, h=52.0)
-    add_text(msp_a, "字高45正文仍小字", 1000, 2000, h=45.0)
+    # 正文文字（E1 已停用，仅保留历史诊断字段）
+    add_text(msp_a, "字高52正文诊断", 1000, 2200, h=52.0)
+    add_text(msp_a, "字高45正文诊断", 1000, 2000, h=45.0)
 
     write_pages(d_a, [(0, 0, PAGE_W, PAGE_H)])
     facts_a, sum_a = _analyze_ov(doc_a, d_a, overrides_dir=ov_dir, as_of="2026-03-15")
 
-    # 1. R9 + R14 缺版本标记联动
+    # 1. R9 旧图框放行（v2.4.1 R14 已停用，不再依赖 R14 联动）
     tpl_a = facts_a.get("template") or {}
     check(tpl_a.get("frame_state") == "allowed" and tpl_a.get("raw_frame_state") == "old"
           and tpl_a.get("verdict") == "ok" and tpl_a.get("raw_verdict") == "旧图框"
           and tpl_a.get("overridden") is True,
-          "OV-5 R9 旧图框放行 + R14 缺版本标记联动：frame_state=allowed / raw_frame_state=old / verdict=ok",
+          "OV-5 R9 旧图框放行：frame_state=allowed / raw_frame_state=old / verdict=ok（不再依赖 R14）",
           "template=%r" % (tpl_a,))
 
     # 2. R13 扩展单号正则
@@ -2398,61 +2415,22 @@ def test_ov_5_audit_dual_track_effects():
           "OV-5 R10 extra_allowed_dim_layers 放行 DIM-特批层，保留 raw_dim_layers_frame 原统计",
           "eff=%r raw=%r" % (eff_layers, raw_layers))
 
-    # 5. E1 min_text_height=50
-    eff_small_texts = [x["t"] for x in (facts_a.get("small_text_body") or [])]
-    raw_small_texts = [x["t"] for x in (facts_a.get("raw_small_text_body") or [])]
-    check(facts_a.get("min_text_height") == 50.0
-          and facts_a.get("small_text_body_count") == 1
-          and facts_a.get("raw_small_text_body_count") == 2
-          and "字高52正文放行" not in eff_small_texts
-          and "字高45正文仍小字" in eff_small_texts
-          and "字高52正文放行" in raw_small_texts,
-          "OV-5 E1 min_text_height=50 放行字高 52、保留字高 45 及 raw_small_text_body 双轨",
-          "eff=%r raw=%r" % (eff_small_texts, raw_small_texts))
-
-    # 6. facts_summary.json 同步 active_overrides[] / override_diagnostics[] / 双轨块
+    # 5. facts_summary.json 同步 active_overrides[] / override_diagnostics[] / 双轨块
     sum_active = sum_a.get("active_overrides") or []
     sum_diags = sum_a.get("override_diagnostics") or []
     eff_clauses = {e.get("clause") for o in sum_active for e in (o.get("applied_effects") or [])}
-    check(len(sum_active) == 1 and {"R9", "R14", "R13", "R16", "R10", "E1"}.issubset(eff_clauses),
-          "OV-5 facts_summary.json 同步 active_overrides[] 且 applied_effects 覆盖 R9/R14/R13/R16/R10/E1",
+    check(len(sum_active) == 1 and {"R9", "R13", "R16", "R10"}.issubset(eff_clauses)
+          and not ({"R14", "E1"} & eff_clauses),
+          "OV-5 facts_summary.json 同步 active_overrides[] 且 applied_effects 覆盖 R9/R13/R16/R10（不含已停用 R14/E1）",
           "clauses=%r" % (sorted(eff_clauses),))
     check(any(dg.get("id") == "OVR-E2E-EXPIRED" and dg.get("status") == "expired" for dg in sum_diags),
           "OV-5 facts_summary.json 同步 override_diagnostics[]",
           "diags=%r" % (sum_diags,))
-    check((sum_a.get("font") or {}).get("overridden") is True
+    check((sum_a.get("font") or {}).get("small_text_deprecated") is True
           and (sum_a.get("dimensions") or {}).get("overridden") is True
           and (sum_a.get("template") or {}).get("frame_state") == "allowed",
-          "OV-5 facts_summary.json 同步 font / dimensions / template 双轨覆盖元数据",
+          "OV-5 facts_summary.json 同步 font(deprecated) / dimensions / template 双轨覆盖元数据",
           "font=%r dims=%r" % (sum_a.get("font"), sum_a.get("dimensions")))
-
-    # 7. 合成 DXF-B：R14 旧模板版本放行（新图框带 2026.8.17，规则放宽至 2026.08.01）
-    ov_dir_b = os.path.join(d, "overrides_b")
-    os.makedirs(ov_dir_b, exist_ok=True)
-    _write_json(os.path.join(ov_dir_b, "ov_r14_ver.json"), _ov_rule(
-        "OVR-R14-OLDVER",
-        scope={"customer": ["客户乙"]},
-        rules={"R14": {"min_template_version": "2026.08.01"}},
-    ))
-    d_b = os.path.join(d, "case_b")
-    os.makedirs(d_b, exist_ok=True)
-    doc_b = _new_frame_doc(block_name="泛微图框-2026新", marker="泛微-制图模板 2026.8.17更新")
-    msp_b = doc_b.modelspace()
-    msp_b.add_blockref("泛微图框-2026新", (0, 0))
-    add_text(msp_b, "客户姓名", 5400, 3850)
-    add_text(msp_b, "客户乙", 5650, 3850)
-    add_text(msp_b, "订单编号", 5400, 3650)
-    add_text(msp_b, "ZD-100001", 5650, 3650)
-    write_pages(d_b, [(0, 0, PAGE_W, PAGE_H)])
-    facts_b, _ = _analyze_ov(doc_b, d_b, overrides_dir=ov_dir_b, as_of="2026-03-15")
-    tpl_b = facts_b.get("template") or {}
-    check(tpl_b.get("frame_state") == "new" and tpl_b.get("verdict") == "ok"
-          and tpl_b.get("raw_verdict") == "模板版本过旧"
-          and tpl_b.get("required_version") == "2026.08.01"
-          and tpl_b.get("raw_required_version") == "2026.11.24"
-          and tpl_b.get("overridden") is True,
-          "OV-5 R14 旧模板版本放行（2026.8.17 >= 2026.08.01）并保留 raw_verdict 与 raw_required_version",
-          "template=%r" % (tpl_b,))
 
 
 # --------------------------------------------------------------------------
@@ -2607,7 +2585,7 @@ def test_ov_7_validate_report_policy_overrides():
             {
                 "id": "OVR-VAL-001",
                 "title": "示例特批",
-                "applied_effects": [{"clause": "E1", "detail": "字高放宽至 50"}],
+                "applied_effects": [{"clause": "R10", "detail": "放行特批标注图层 DIM-特批层"}],
             },
             {
                 "id": "OVR-VAL-UNUSED",
@@ -2620,8 +2598,8 @@ def test_ov_7_validate_report_policy_overrides():
     valid_po = {
         "id": "OVR-VAL-001",
         "title": "示例特批",
-        "clauses": ["E1"],
-        "impact": "字高下限由 60 放宽至 50",
+        "clauses": ["R10"],
+        "impact": "放行特批标注图层 DIM-特批层",
         "reason": "示例项目特批放宽测试说明",
         "approver": "审批人-测试",
         "expires_at": "2026-06-01",
@@ -2631,13 +2609,13 @@ def test_ov_7_validate_report_policy_overrides():
     # 1. 合法 policy_overrides[] + 视觉复核 overrides[] 共存通过
     rep_ok = _report(
         score=88, verdict="合格", action="进拆单",
-        issues=[{"sev": "一般", "clause": "E1", "where": "第1页", "problem": "p", "fix": "f",
+        issues=[{"sev": "一般", "clause": "E2", "where": "第1页", "problem": "p", "fix": "f",
                  "bbox": [100, 100, 200, 200]}],
     )
     rep_ok["policy_overrides"] = [valid_po]
     rep_ok["overrides"] = [{
-        "clause": "E1",
-        "from": "机检判小字过多",
+        "clause": "E2",
+        "from": "机检判打印样式配置待核",
         "to": "视觉复核确认为一般提示",
         "reason": "查看分页矢量图确认可读",
         "page": 1,
@@ -3285,6 +3263,672 @@ def test_check_env_preflight_and_install():
           and "pip install matplotlib" in mpl_exit_msg,
           "ENV-6 visual_verify._require_matplotlib 缺 matplotlib 时抛友好 SystemExit 并含 --with-visual 提示",
           "msg=%r" % (mpl_exit_msg,))
+
+
+# --------------------------------------------------------------------------
+# 用例 31：v2.4.1 — R14 / E1 停用校验、E 组新权重与小字告警清理
+# --------------------------------------------------------------------------
+@case
+def test_v241_r14_e1_deprecated_and_e_weights():
+    """v2.4.1 R14/E1 停用校验：validate_report 拦 R14/E1 与旧权重、审 E2=1/E3=2/E4=2；audit/page_analysis/build_html 清理小字告警并排除作废页。"""
+    import page_analysis as pa
+
+    d = workdir("v241-r14-e1")
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H), (PAGE_W + 1000, 0, 2 * PAGE_W + 1000, PAGE_H)])
+    report_path = os.path.join(d, "report.json")
+
+    # 1. validate_report：redlines[] 含 R14 或 E1 均被拦截
+    rep_rl_r14 = _report(score=88, verdict="不合格", action="退回整改",
+                         redlines=[{"id": "R14", "pages": "第1页", "evidence": "模板版本标记过旧"}])
+    _write_json(report_path, rep_rl_r14)
+    errs, _ = validate_report.validate(d)
+    check(any("R14" in e for e in errs),
+          "V241-1 validate_report 拦截 redlines[] 中的已停用 R14",
+          "errs=%r" % (errs,))
+
+    rep_rl_e1 = _report(score=88, verdict="不合格", action="退回整改",
+                        redlines=[{"id": "E1", "pages": "第1页", "evidence": "字高小于60"}])
+    _write_json(report_path, rep_rl_e1)
+    errs, _ = validate_report.validate(d)
+    check(any("E1" in e for e in errs),
+          "V241-1 validate_report 拦截 redlines[] 中的已停用 E1",
+          "errs=%r" % (errs,))
+
+    # 2. validate_report：issues[] 含 R14 或 E1 均被拦截
+    rep_is_r14 = _report(issues=[{"sev": "严重", "clause": "R14", "where": "第1页",
+                                  "problem": "缺少版本标记", "fix": "补充模板版本"}])
+    _write_json(report_path, rep_is_r14)
+    errs, _ = validate_report.validate(d)
+    check(any("R14" in e for e in errs),
+          "V241-1 validate_report 拦截 issues[] 中的已停用 R14",
+          "errs=%r" % (errs,))
+
+    rep_is_e1 = _report(issues=[{"sev": "一般", "clause": "E1", "where": "第1页",
+                                 "problem": "正文小字", "fix": "调大字高"}])
+    _write_json(report_path, rep_is_e1)
+    errs, _ = validate_report.validate(d)
+    check(any("E1" in e for e in errs),
+          "V241-1 validate_report 拦截 issues[] 中的已停用 E1",
+          "errs=%r" % (errs,))
+
+    # 3. validate_report：E 组子项 items 含 E1 被拦截；错权重被拦截；新权重 E2=1/E3=2/E4=2（满分 5）通过
+    rep_e_old = _report(score=91, verdict="合格", action="进拆单")
+    rep_e_old["scores"][4] = {
+        "name": "E 输出与技术规范", "get": 5, "max": 5, "note": "",
+        "items": [
+            {"id": "E1", "get": 2, "max": 2},
+            {"id": "E2", "get": 1, "max": 1},
+            {"id": "E3", "get": 1, "max": 1},
+            {"id": "E4", "get": 1, "max": 1},
+        ],
+    }
+    _write_json(report_path, rep_e_old)
+    errs, _ = validate_report.validate(d)
+    check(any("E1" in e for e in errs),
+          "V241-1 validate_report 拦截 E 组子项 items 中的已停用 E1",
+          "errs=%r" % (errs,))
+
+    rep_e_badw = _report(score=91, verdict="合格", action="进拆单")
+    rep_e_badw["scores"][4] = {
+        "name": "E 输出与技术规范", "get": 5, "max": 5, "note": "",
+        "items": [
+            {"id": "E2", "get": 2, "max": 2},
+            {"id": "E3", "get": 1.5, "max": 1.5},
+            {"id": "E4", "get": 1.5, "max": 1.5},
+        ],
+    }
+    _write_json(report_path, rep_e_badw)
+    errs, _ = validate_report.validate(d)
+    check(any("E2" in e and "权重" in e for e in errs),
+          "V241-1 validate_report 拦截 E 组子项不符合 v2.4.1 新权重的配置",
+          "errs=%r" % (errs,))
+
+    rep_e_ok = _report(score=91, verdict="合格", action="进拆单")
+    rep_e_ok["scores"][4] = {
+        "name": "E 输出与技术规范", "get": 5, "max": 5, "note": "",
+        "items": [
+            {"id": "E2", "get": 1, "max": 1},
+            {"id": "E3", "get": 2, "max": 2},
+            {"id": "E4", "get": 2, "max": 2},
+        ],
+    }
+    _write_json(report_path, rep_e_ok)
+    errs, _ = validate_report.validate(d)
+    check(errs == [],
+          "V241-1 validate_report 按 E2=1 / E3=2 / E4=2（满分 5）新权重通过校验",
+          "errs=%r" % (errs,))
+
+    # 4. audit + page_analysis + build_html：small_text_body 排除 void_pages 且带 small_text_deprecated=True，不再输出小字逐页告警
+    d2 = workdir("v241-e1-e2e")
+    doc = _new_frame_doc()
+    msp = doc.modelspace()
+    ox = PAGE_W + 1000
+    msp.add_blockref("泛微图框-2026新", (0, 0))      # 第 1 页：整页打叉作废页
+    msp.add_blockref("泛微图框-2026新", (ox, 0))     # 第 2 页：正常页
+    msp.add_line((100, 100), (PAGE_W - 100, PAGE_H - 100))
+    msp.add_line((PAGE_W - 100, 100), (100, PAGE_H - 100))
+    add_text(msp, "作废页小字应排除", 1200, 2000, h=40.0)
+
+    _add_tb(msp, "客户姓名", "客户甲", ox + 5400, 3900)
+    _add_tb(msp, "订单号", "ZD-100001", ox + 5400, 3700)
+    _add_tb(msp, "图纸名称", "儿童房衣柜", ox + 5400, 3500)
+    add_text(msp, "正常页小字诊断", ox + 1200, 2000, h=40.0)
+    for j, vname in enumerate(("俯视图", "立面图", "左侧视图", "结构图", "剖面图")):
+        add_text(msp, vname, ox + 600 + j * 800, 2600, h=90.0)
+
+    write_pages(d2, [(0, 0, PAGE_W, PAGE_H), (ox, 0, ox + PAGE_W, PAGE_H)])
+    svg_stub = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"/>'
+    for idx in (1, 2):
+        for suf in ("", "_night", "_blue"):
+            with open(os.path.join(d2, "img", "page%d%s.svg" % (idx, suf)), "w", encoding="utf-8") as fh:
+                fh.write(svg_stub)
+    with contextlib.redirect_stdout(io.StringIO()):
+        voids.run(doc, os.path.join(d2, "drawing.dxf"), d2)
+    facts, summary = _analyze_ov(doc, d2, no_overrides=True, as_of="2026-12-14")
+
+    small_body_texts = [x.get("t") for x in (facts.get("small_text_body") or [])]
+    small_all_texts = [x.get("t") for x in (facts.get("small_text") or [])]
+    check(facts.get("small_text_deprecated") is True
+          and (summary.get("font") or {}).get("small_text_deprecated") is True
+          and (summary.get("font") or {}).get("deprecated") is True,
+          "V241-1 facts 与 facts_summary.font 均标记 small_text_deprecated=True",
+          "facts_flag=%r font=%r" % (facts.get("small_text_deprecated"), summary.get("font")))
+    check("作废页小字应排除" not in small_body_texts
+          and "作废页小字应排除" not in small_all_texts
+          and "正常页小字诊断" in small_body_texts,
+          "V241-1 small_text_body 排除打叉作废页小字，仅保留正常页诊断样本",
+          "body=%r all=%r" % (small_body_texts, small_all_texts))
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", os.path.join(d2, "facts.json"), d2, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    pa_path = os.path.join(d2, "pages_analysis.json")
+    with open(pa_path, encoding="utf-8") as fh:
+        pa_pages = json.load(fh)
+    check(bool(pa_pages) and all(
+        p.get("small_text_deprecated") is True
+        and p.get("small_count") == 0
+        and p.get("small_body_count") == 0
+        and p.get("small_samples") == []
+        and p.get("small_heights") == []
+        for p in pa_pages
+    ), "V241-1 pages_analysis.json 全页标记 small_text_deprecated=True 且清零小字逐页告警",
+       "pa_pages=%r" % ([{k: p.get(k) for k in ("idx", "small_text_deprecated", "small_count", "small_samples")}
+                         for p in pa_pages],))
+
+    # 即使注入历史非零 small_count，build_html 也不再渲染「字高<60」逐页告警 badge
+    pa_with_legacy_small = [dict(p, small_count=3, small_heights=[40.0]) for p in pa_pages]
+    _write_json(pa_path, pa_with_legacy_small)
+    rep_html = _report(score=91, verdict="合格", action="进拆单")
+    rep_html["scores"][4] = {
+        "name": "E 输出与技术规范", "get": 5, "max": 5, "note": "",
+        "items": [
+            {"id": "E2", "name": "打印样式", "get": 1, "max": 1},
+            {"id": "E3", "name": "文件格式", "get": 2, "max": 2},
+            {"id": "E4", "name": "单页排版", "get": 2, "max": 2},
+        ],
+    }
+    rep_html["meta"].update({"file": "示例楼盘A_客户甲.dxf", "pages": 2, "format": "AC1024",
+                             "entities": 10, "layers": 3, "dims": 0, "date": "2026-12-14",
+                             "source": "深化图纸输出标准（一～九）"})
+    rep_html["line"] = "示例合格图纸"
+    rep_html["redlines_hit"] = 0
+    rep_html_path = _write_json(os.path.join(d2, "report.json"), rep_html)
+    out_html = os.path.join(d2, "report.html")
+    build_py = os.path.join(ROOT, "tools", "build_html.py")
+    cp_html = subprocess.run(
+        [sys.executable, build_py, d2, rep_html_path, out_html, "--single"],
+        capture_output=True, text=True, check=False,
+    )
+    check(cp_html.returncode == 0 and os.path.isfile(out_html),
+          "V241-1 build_html --single 生成报告成功",
+          "rc=%r err=%r" % (cp_html.returncode, cp_html.stderr[:300]))
+    if cp_html.returncode == 0 and os.path.isfile(out_html):
+        with open(out_html, encoding="utf-8") as fh:
+            html_src = fh.read()
+        check("字高&lt;60" not in html_src and "字高<60" not in html_src,
+              "V241-1 build_html 不再渲染逐页小字告警 badge（字高<60）",
+              "unexpected small_text badge found in HTML")
+
+
+# --------------------------------------------------------------------------
+# 用例 32：v2.4.1 — overrides.py 平滑兼容已停用 R14 / E1
+# --------------------------------------------------------------------------
+@case
+def test_v241_overrides_deprecated_compat():
+    """v2.4.1 overrides.py 平滑兼容：混合规则记 deprecated_rule 且有效规则照常生效；纯 R14/E1 记 deprecated_only 不报错不阻断。"""
+    d = workdir("v241-ov-dep")
+    ov_dir = os.path.join(d, "overrides")
+    os.makedirs(ov_dir, exist_ok=True)
+
+    # 1. 混合规则文件 A：R9 + R14
+    _write_json(os.path.join(ov_dir, "01_mix_r9_r14.json"), _ov_rule(
+        "OVR-MIX-R9-R14",
+        scope={"customer": ["客户甲"]},
+        rules={
+            "R9": {"allow_frame_blocks": ["图框-示例旧版"]},
+            "R14": {"min_template_version": "2026.08.01", "allow_missing_version_marker": True},
+        },
+    ))
+    # 2. 混合规则文件 B：R10 + E1
+    _write_json(os.path.join(ov_dir, "02_mix_r10_e1.json"), _ov_rule(
+        "OVR-MIX-R10-E1",
+        scope={"customer": ["客户甲"]},
+        rules={
+            "R10": {"extra_allowed_dim_layers": ["DIM-混合特批层"]},
+            "E1": {"min_text_height": 50},
+        },
+    ))
+    # 3. 仅含 R14（原需 R9 联动，现平滑忽略）
+    _write_json(os.path.join(ov_dir, "03_only_r14.json"), _ov_rule(
+        "OVR-ONLY-R14",
+        scope={"customer": ["客户甲"]},
+        rules={"R14": {"allow_missing_version_marker": True}},
+    ))
+    # 4. 仅含 E1（原越界 min_text_height=39，现平滑忽略）
+    _write_json(os.path.join(ov_dir, "04_only_e1.json"), _ov_rule(
+        "OVR-ONLY-E1",
+        scope={"customer": ["客户甲"]},
+        rules={"E1": {"min_text_height": 39}},
+    ))
+    # 5. 仅含 R14 + E1
+    _write_json(os.path.join(ov_dir, "05_only_both.json"), _ov_rule(
+        "OVR-ONLY-BOTH",
+        scope={"customer": ["客户甲"]},
+        rules={
+            "R14": {"min_template_version": "2026.08.01"},
+            "E1": {"min_text_height": 48},
+        },
+    ))
+    # 6. 同目录纯合法对照规则：R13
+    _write_json(os.path.join(ov_dir, "06_pure_r13.json"), _ov_rule(
+        "OVR-PURE-R13",
+        scope={"customer": ["客户甲"]},
+        rules={"R13": {"extra_order_patterns": [{"regex": r"^XM-\d{6}$", "label": "示例项目号"}]}},
+    ))
+
+    cands, diags = overrides.load_overrides(
+        overrides_dir=ov_dir, as_of="2026-03-15", warn_stdout=False
+    )
+    cand_ids = {c["id"] for c in cands}
+    by_file = {dg["file"]: dg for dg in diags}
+
+    check(cand_ids == {"OVR-MIX-R9-R14", "OVR-MIX-R10-E1", "OVR-PURE-R13"},
+          "V241-2 混合规则与纯合法规则正常加载进入 candidates，纯停用规则不进入 candidates",
+          "cand_ids=%r" % (sorted(cand_ids),))
+    check(not any(dg.get("status") == "invalid" or dg.get("level") == "error" for dg in diags),
+          "V241-2 含已停用 R14/E1 的文件均不判 invalid/error",
+          "diags=%r" % (diags,))
+
+    dg_m1 = by_file.get("01_mix_r9_r14.json") or {}
+    dg_m2 = by_file.get("02_mix_r10_e1.json") or {}
+    check(dg_m1.get("status") == "deprecated_rule" and dg_m1.get("level") == "warning"
+          and dg_m1.get("deprecated_rules") == ["R14"]
+          and dg_m2.get("status") == "deprecated_rule" and dg_m2.get("level") == "warning"
+          and dg_m2.get("deprecated_rules") == ["E1"],
+          "V241-2 混合规则文件记录 status=deprecated_rule / level=warning 并准确列出停用键",
+          "m1=%r m2=%r" % (dg_m1, dg_m2))
+
+    dg_o1 = by_file.get("03_only_r14.json") or {}
+    dg_o2 = by_file.get("04_only_e1.json") or {}
+    dg_o3 = by_file.get("05_only_both.json") or {}
+    check(dg_o1.get("status") == "deprecated_only" and dg_o1.get("deprecated_rules") == ["R14"]
+          and dg_o2.get("status") == "deprecated_only" and dg_o2.get("deprecated_rules") == ["E1"]
+          and dg_o3.get("status") == "deprecated_only" and dg_o3.get("deprecated_rules") == ["E1", "R14"],
+          "V241-2 仅含 R14 / 仅含 E1 / 仅含 R14+E1 的文件记录 status=deprecated_only 告警忽略",
+          "o1=%r o2=%r o3=%r" % (dg_o1, dg_o2, dg_o3))
+
+    # 端到端验证：混合文件中的 R9/R10 与同目录 R13 照常生效，R14/E1 不执行且不阻断主流程
+    doc = _new_frame_doc(block_name="图框-示例旧版", marker=None)
+    msp = doc.modelspace()
+    msp.add_blockref("图框-示例旧版", (0, 0))
+    doc.layers.add("DIM-混合特批层")
+    _add_tb(msp, "客户姓名", "客户甲", 5400, 3900)
+    _add_tb(msp, "订单编号", "XM-100001", 5400, 3700)
+    d_mix = msp.add_linear_dim(base=(900, 900), p1=(900, 1000), p2=(1500, 1000), angle=0,
+                               dxfattribs={"layer": "DIM-混合特批层"})
+    d_mix.render()
+    add_text(msp, "字高52正文诊断", 1200, 2000, h=52.0)
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
+
+    facts, _ = _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
+    active = facts.get("active_overrides") or []
+    active_ids = {o["id"] for o in active}
+    eff_clauses = {e.get("clause") for o in active for e in (o.get("applied_effects") or [])}
+    check(active_ids == {"OVR-MIX-R9-R14", "OVR-MIX-R10-E1", "OVR-PURE-R13"},
+          "V241-2 端到端仅混合规则与纯合法规则进入 active_overrides，deprecated_only 规则不生效",
+          "active_ids=%r" % (sorted(active_ids),))
+    check((facts.get("template") or {}).get("frame_state") == "allowed"
+          and "DIM-混合特批层" not in dict(facts.get("dim_layers_frame") or [])
+          and (facts.get("order_no") or {}).get("ok") is True
+          and {"R9", "R10", "R13"}.issubset(eff_clauses)
+          and not ({"R14", "E1"} & eff_clauses)
+          and facts.get("min_text_height") is None,
+          "V241-2 混合文件中的 R9/R10 与同目录 R13 端到端生效，停用 R14/E1 不执行且不写 applied_effects",
+          "clauses=%r tpl=%r order_no=%r" % (sorted(eff_clauses), facts.get("template"), facts.get("order_no")))
+
+
+# --------------------------------------------------------------------------
+# 用例 33：v2.4.1 — 右侧信息栏隔离与底部固定栏过滤
+# --------------------------------------------------------------------------
+@case
+def test_v241_right_panel_isolation_and_bottom_filter():
+    """v2.4.1 右侧信息栏隔离：底部五金不抢配日期、底部固定栏名不污染 door_evidence、右侧设计信息正文保留并被 R15/R16 采集。"""
+    import page_analysis as pa
+
+    d = workdir("v241-right-panel")
+    doc = _new_frame_doc(block_name="泛微图框-2026新", marker=None)
+    msp = doc.modelspace()
+    msp.add_blockref("泛微图框-2026新", (0, 0))
+
+    # 底部固定模板栏名（与右侧「日 期」同处 y=90 底边，其中「五金」位于 u≈0.788, v≈0.021）
+    t_hw_bot = msp.add_text("五金", height=40.0, dxfattribs={"layer": "W-图框"})
+    t_hw_bot.set_placement((4728, 90))
+    t_bot_addr = msp.add_text("图纸名称+地址", height=40.0, dxfattribs={"layer": "W-图框"})
+    t_bot_addr.set_placement((600, 90))
+    # 故意放在 layer 0（非图框层）验证黑名单 + 底部几何双重拦截，不让「柜门颜色」「柜体/柜门岔色」混入 door_evidence
+    add_text(msp, "柜门颜色", 2200, 90, h=40.0)
+    add_text(msp, "柜体/柜门岔色", 3200, 90, h=40.0)
+    add_text(msp, "三合一孔位朝外备注", 1400, 90, h=40.0)
+    # 左侧边缘动态 Filename FIELD（x <= 0.05 * W）
+    t_left = msp.add_text("示例楼盘A_柜门图_v1.dwg", height=40.0, dxfattribs={"layer": "W-图框"})
+    t_left.set_placement((120, 2000))
+
+    # 右侧竖排信息栏固定栏位 + 同 y=90 的「日 期」「2026/12/14」
+    for label, val, y in (
+        ("客户姓名", "客户甲", 3900),
+        ("订单号", "ZD-100001", 3700),
+        ("图纸名称", "客厅台面", 3500),
+        ("日 期", "2026/12/14", 90),
+    ):
+        _add_tb(msp, label, val, 5400, y, h=45.0)
+
+    # 右侧设计信息正文 MTEXT（layer 0，位于右侧栏内 x >= 0.78*W）
+    msp.add_mtext(
+        "柜体：示例白颗粒板\n铰链：DTC厚门铰链",
+        dxfattribs={"char_height": 60.0, "insert": (4900, 2600), "layer": "0", "attachment_point": 1},
+    )
+
+    # 图内正常视图标题（无门类证据）
+    for j, vname in enumerate(("俯视图", "立面图", "左侧视图")):
+        add_text(msp, vname, 900 + j * 1000, 2200, h=90.0)
+
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
+    facts, _ = _analyze_ov(doc, d, no_overrides=True, as_of="2026-12-14")
+
+    tb = facts.get("title_block") or []
+    tb_norm = {audit.normalize(r.get("field", "")): r.get("value") for r in tb}
+    check(tb_norm.get("日期") == "2026/12/14",
+          "V241-3 右侧「日 期」正确配对 2026/12/14，不被底部「五金」抢配",
+          "tb=%r" % (tb,))
+    forbidden_fields = {"五金", "柜门颜色", "柜体/柜门岔色", "图纸名称+地址"}
+    check(not (forbidden_fields & set(tb_norm.keys()))
+          and not any("三合一孔位朝外" in k for k in tb_norm),
+          "V241-3 底部固定模板栏名（五金/柜门颜色/柜体/柜门岔色等）被严格隔离，不进入 title_block",
+          "tb_keys=%r" % (sorted(tb_norm),))
+
+    # 右侧设计信息正文保留并被 R15 / R16 采集
+    ki = facts.get("key_info") or {}
+    mat = ki.get("柜体材料颜色") or {}
+    hw = ki.get("五金") or {}
+    hw_raws = "|".join(str(it.get("raw")) for it in (hw.get("items") or []))
+    check(mat.get("found") is True and "示例白颗粒板" in (mat.get("evidence") or ""),
+          "V241-3 右侧设计信息正文被 R15 正常采集（柜体：示例白颗粒板）",
+          "mat=%r" % (mat,))
+    check(hw.get("verdict") == "ok" and "DTC厚门铰链" in hw_raws
+          and hw.get("no_spec") == [] and hw.get("spec_tip") == "",
+          "V241-3 右侧设计信息正文被 R16 正常采集（铰链：DTC厚门铰链）且无缺规格提示",
+          "hw=%r" % (hw,))
+
+    # 跑 page_analysis 验证 door_evidence 不含底部固定栏名
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", os.path.join(d, "facts.json"), d, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    with open(os.path.join(d, "pages_analysis.json"), encoding="utf-8") as fh:
+        pa_pages = json.load(fh)
+    with open(os.path.join(d, "cabinets.json"), encoding="utf-8") as fh:
+        cabs = (json.load(fh) or {}).get("cabinets") or []
+    door_ev = (pa_pages[0].get("door_evidence") or []) if pa_pages else ["<missing>"]
+    cab1 = cabs[0] if cabs else {}
+    check(door_ev == [] and not any("柜门颜色" in x or "岔色" in x for x in door_ev),
+          "V241-3 pages_analysis.door_evidence 彻底过滤底部固定栏名（柜门颜色/柜体/柜门岔色）与左侧边缘",
+          "door_evidence=%r" % (door_ev,))
+    check(cab1.get("has_door") is False and cab1.get("complete") is True,
+          "V241-3 无门构件「客厅台面」不被底部「柜门颜色」误判为有门，3 视图即判完整",
+          "cab=%r" % ({k: cab1.get(k) for k in ("name", "has_door", "required", "missing", "complete")},))
+
+
+# --------------------------------------------------------------------------
+# 用例 34：v2.4.1 — 非柜体/汇总表/花色表 A/B 两路豁免词表
+# --------------------------------------------------------------------------
+@case
+def test_v241_cover_and_color_chart_exemption():
+    """v2.4.1 非柜体花色表词表豁免：A/B 两类归 kind=cover、judgeable=False 且 view-integrity.md 单列豁免节；普通柜体不误豁免。"""
+    import page_analysis as pa
+
+    cover_titles = ["自产花色表", "一楼五金汇总表", "全屋物料清单", "水电点位图"]
+    cabinet_titles = ["儿童房衣柜", "厨房地柜"]
+    all_titles = cover_titles + cabinet_titles
+
+    check(all(pa.is_cover(n) is True for n in cover_titles),
+          "V241-4 单元级 is_cover 命中 A/B 两类非柜体/汇总表命名（花色表/汇总表/清单/水电点位图）",
+          "results=%r" % ({n: pa.is_cover(n) for n in cover_titles},))
+    check(all(pa.is_cover(n) is False for n in cabinet_titles),
+          "V241-4 单元级 is_cover 负例守门：儿童房衣柜 / 厨房地柜不被误豁免",
+          "results=%r" % ({n: pa.is_cover(n) for n in cabinet_titles},))
+
+    d = workdir("v241-cover-exempt")
+    doc = _new_frame_doc(block_name="泛微图框-2026新", marker=None)
+    msp = doc.modelspace()
+    step = PAGE_W + 1000
+    boxes = [(i * step, 0, i * step + PAGE_W, PAGE_H) for i in range(len(all_titles))]
+
+    for i, title in enumerate(all_titles):
+        ox = i * step
+        ins = msp.add_blockref("泛微图框-2026新", (ox, 0))
+        ins.add_attrib("图纸名称", title, (ox + 5650, 3500))
+        _add_tb(msp, "客户姓名", "客户甲", ox + 5400, 3900)
+        _add_tb(msp, "订单号", "ZD-100001", ox + 5400, 3700)
+        _add_tb(msp, "图纸名称", title, ox + 5400, 3500)
+        if title in cabinet_titles:
+            add_text(msp, "柜门：示例白", ox + 4900, 2600, h=50.0)
+            views = ("俯视图", "立面图", "左侧视图", "结构图", "剖面图") if title == "儿童房衣柜" else (
+                "俯视图", "立面图", "左侧视图", "剖面图"
+            )
+            for j, vname in enumerate(views):
+                add_text(msp, vname, ox + 600 + j * 800, 2200, h=90.0)
+
+    write_pages(d, boxes)
+    _analyze_ov(doc, d, no_overrides=True, as_of="2026-12-14")
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", os.path.join(d, "facts.json"), d, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    with open(os.path.join(d, "cabinets.json"), encoding="utf-8") as fh:
+        cabs = (json.load(fh) or {}).get("cabinets") or []
+    with open(os.path.join(d, "pages_analysis.json"), encoding="utf-8") as fh:
+        pa_pages = json.load(fh)
+    with open(os.path.join(d, "view-integrity.json"), encoding="utf-8") as fh:
+        vi_json = json.load(fh)
+    with open(os.path.join(d, "view-integrity.md"), encoding="utf-8") as fh:
+        vi_md = fh.read()
+
+    cabs_by_name = {c.get("name"): c for c in cabs}
+    check(all(
+        (cabs_by_name.get(n) or {}).get("kind") == "cover"
+        and (cabs_by_name.get(n) or {}).get("judgeable") is False
+        for n in cover_titles
+    ), "V241-4 cabinets.json 中 4 类非柜体/汇总表页均归 kind='cover' 且 judgeable=False",
+       "cabs=%r" % ({n: {k: (cabs_by_name.get(n) or {}).get(k) for k in ("kind", "judgeable")}
+                     for n in cover_titles},))
+    check(all(
+        (cabs_by_name.get(n) or {}).get("kind") == "cabinet"
+        and (cabs_by_name.get(n) or {}).get("judgeable") is True
+        for n in cabinet_titles
+    ), "V241-4 cabinets.json 负例守门：儿童房衣柜 / 厨房地柜保持 kind='cabinet' 且 judgeable=True",
+       "cabs=%r" % ({n: {k: (cabs_by_name.get(n) or {}).get(k) for k in ("kind", "judgeable")}
+                     for n in cabinet_titles},))
+
+    pa_by_idx = {p["idx"]: p for p in pa_pages}
+    check(all((pa_by_idx.get(i) or {}).get("cabinet_kind") == "cover" for i in (1, 2, 3, 4))
+          and all((pa_by_idx.get(i) or {}).get("cabinet_kind") == "cabinet" for i in (5, 6)),
+          "V241-4 pages_analysis.json 逐页 cabinet_kind 准确区分 cover 与 cabinet",
+          "kinds=%r" % ({p["idx"]: p.get("cabinet_kind") for p in pa_pages},))
+
+    exempt_names = {ec.get("name") for ec in (vi_json.get("exempt_cover_pages") or [])}
+    unit_names = {u.get("name") for u in (vi_json.get("units") or [])}
+    check(set(cover_titles).issubset(exempt_names)
+          and not (set(cabinet_titles) & exempt_names)
+          and set(cabinet_titles) == unit_names,
+          "V241-4 view-integrity.json 正确分流 exempt_cover_pages 与待判 units",
+          "exempt=%r units=%r" % (sorted(exempt_names), sorted(unit_names)))
+    check("## 已豁免的非柜体/汇总表页" in vi_md
+          and all(n in vi_md for n in cover_titles),
+          "V241-4 view-integrity.md 出现「已豁免的非柜体/汇总表页」小节并列出全部 4 类豁免页",
+          "md_head=%r" % (vi_md[-400:],))
+
+
+# --------------------------------------------------------------------------
+# 用例 35：v2.4.1 — 基础设施修复守门（visual_verify + check_env）
+# --------------------------------------------------------------------------
+@case
+def test_v241_infra_visual_and_check_env():
+    """v2.4.1 基础设施修复守门：visual_verify --auto 跳过 cover 页与白底近白 TrueColor 反色；check_env 缺 urls/urls:null 判 autofetch_ready=False。"""
+    from unittest import mock
+    from PIL import Image
+    from ezdxf.addons.drawing.backend import BackendProperties
+    import check_env
+    import page_analysis as pa
+    import visual_verify
+
+    # 1. visual_verify --auto 跳过 kind == "cover" 页，不把花色表当缺视图存疑页导出
+    d = workdir("v241-vis-auto")
+    doc = _new_frame_doc(block_name="泛微图框-2026新", marker=None)
+    msp = doc.modelspace()
+    ox = PAGE_W + 1000
+    msp.add_blockref("泛微图框-2026新", (0, 0))      # 第 1 页：自产花色表（cover，无视图/无五金）
+    msp.add_blockref("泛微图框-2026新", (ox, 0))     # 第 2 页：儿童房衣柜（cabinet，缺剖面图）
+
+    _add_tb(msp, "客户姓名", "客户甲", 5400, 3900)
+    _add_tb(msp, "订单号", "ZD-100001", 5400, 3700)
+    _add_tb(msp, "图纸名称", "自产花色表", 5400, 3500)
+
+    _add_tb(msp, "客户姓名", "客户甲", ox + 5400, 3900)
+    _add_tb(msp, "订单号", "ZD-100001", ox + 5400, 3700)
+    _add_tb(msp, "图纸名称", "儿童房衣柜", ox + 5400, 3500)
+    msp.add_mtext(
+        "柜体：示例白颗粒板\n柜门：示例白颗粒板\n铰链：DTC厚门铰链",
+        dxfattribs={"char_height": 60.0, "insert": (ox + 4900, 2600), "layer": "0", "attachment_point": 1},
+    )
+    # 儿童房衣柜故意缺少「剖面图」，触发视觉复核存疑
+    for j, vname in enumerate(("俯视图", "立面图", "左侧视图", "结构图")):
+        add_text(msp, vname, ox + 700 + j * 900, 2200, h=90.0)
+
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H), (ox, 0, ox + PAGE_W, PAGE_H)])
+    _analyze_ov(doc, d, no_overrides=True, as_of="2026-12-14")
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["page_analysis.py", os.path.join(d, "facts.json"), d, "img"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            pa.main()
+    finally:
+        sys.argv = old_argv
+
+    page_bboxes = visual_verify._get_page_bboxes(d)
+    plan = visual_verify._detect_suspect_pages(d, page_bboxes)
+    check(1 not in plan and 2 in plan
+          and any("剖面图" in r for r in (plan.get(2) or {}).get("reasons") or []),
+          "V241-5 visual_verify._detect_suspect_pages 跳过 cover 页（第 1 页花色表），仅选中缺视图的第 2 页",
+          "plan=%r" % (plan,))
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        vis_res = visual_verify.run(doc, d, auto=True, dpi=72)
+    vis_pages = [it.get("page") for it in (vis_res.get("items") or [])]
+    check(vis_pages == [2],
+          "V241-5 visual_verify.run(auto=True) 仅导出第 2 页存疑页，不导出花色表 cover 页",
+          "vis_pages=%r" % (vis_pages,))
+    check(visual_verify._crop_bbox([0, 0, PAGE_W, PAGE_H], "title_block") == [PAGE_W * 0.75, 0, PAGE_W, PAGE_H],
+          "V241-5 visual_verify._crop_bbox('title_block') 对齐右侧 25% 全高信息栏",
+          "crop=%r" % (visual_verify._crop_bbox([0, 0, PAGE_W, PAGE_H], "title_block"),))
+
+    # 2. _HighContrastMatplotlibBackend 白底纯白/近白 TrueColor 反色，正常深色不被误反色
+    _plt, MatplotlibBackend = visual_verify._require_matplotlib()
+    doc_hc = ezdxf.new("R2010")
+    msp_hc = doc_hc.modelspace()
+    line_white = msp_hc.add_line((10, 50), (90, 50))
+    line_white.rgb = (255, 255, 255)
+    line_near = msp_hc.add_line((10, 70), (90, 70))
+    line_near.rgb = (245, 245, 245)
+
+    hc_cls = visual_verify._make_high_contrast_backend(MatplotlibBackend, doc_hc)
+    bp_white = BackendProperties("#ffffff", 0.25, "0", 1, "1A")
+    bp_near = BackendProperties("#f2f2f2", 0.25, "0", 1, "1B")
+    bp_alpha = BackendProperties("#fafafa80", 0.25, "0", 1, "1C")
+    bp_dark = BackendProperties("#223344", 0.25, "0", 1, "1D")
+    bp_red = BackendProperties("#cc0000", 0.25, "0", 1, "1E")
+
+    fixed_white = hc_cls._fix_props(bp_white)
+    fixed_near = hc_cls._fix_props(bp_near)
+    fixed_alpha = hc_cls._fix_props(bp_alpha)
+    fixed_dark = hc_cls._fix_props(bp_dark)
+    fixed_red = hc_cls._fix_props(bp_red)
+
+    check(fixed_white.color == "#1a1a1a"
+          and fixed_near.color == "#1a1a1a"
+          and fixed_alpha.color == "#1a1a1a80",
+          "V241-5 _HighContrastMatplotlibBackend 将纯白 #ffffff / 近白 #f2f2f2 / 带透明 #fafafa80 反色为深色 #1a1a1a",
+          "got=(%r, %r, %r)" % (fixed_white.color, fixed_near.color, fixed_alpha.color))
+    check(fixed_dark.color == "#223344" and fixed_red.color == "#cc0000",
+          "V241-5 _HighContrastMatplotlibBackend 保持正常深色 #223344 与彩色 #cc0000 不被误反色",
+          "got=(%r, %r)" % (fixed_dark.color, fixed_red.color))
+
+    out_png = os.path.join(d, "hc_white_test.png")
+    visual_verify._render_bbox_png(doc_hc, [0, 0, 100, 100], out_png, dpi=72)
+    dark_px = 0
+    if os.path.isfile(out_png):
+        with Image.open(out_png) as im:
+            rgb_im = im.convert("RGB")
+            pixels = rgb_im.get_flattened_data() if hasattr(rgb_im, "get_flattened_data") else rgb_im.getdata()
+            dark_px = sum(1 for r, g, b in pixels if r < 100 and g < 100 and b < 100)
+    check(os.path.isfile(out_png) and dark_px > 50,
+          "V241-5 白底渲染纯白/近白 TrueColor 线段经反色后在 PNG 中清晰可见（深色像素 > 50）",
+          "exists=%r dark_px=%r" % (os.path.isfile(out_png), dark_px))
+
+    # 3. check_env：vendor/vendor.json 中 cadcraft 缺 urls 或 urls: null / 空列表时 autofetch_ready=False
+    def _check_cadcraft_manifest(tag, entry_obj):
+        cdir = workdir("v241-ce-" + tag)
+        ecache = os.path.join(cdir, "_empty_cache")
+        os.makedirs(ecache, exist_ok=True)
+        _write_json(os.path.join(cdir, "vendor", "vendor.json"), {
+            "version": 1,
+            "cache_dir": ecache,
+            "files": [entry_obj],
+        })
+        saved_env = {k: os.environ.get(k) for k in ("CADCRAFT_CLI", "ODA_CONVERTER")}
+        _orig_isfile = os.path.isfile
+        cdir_norm = os.path.normcase(os.path.abspath(cdir))
+
+        def _iso_isfile(p):
+            p_norm = os.path.normcase(os.path.abspath(str(p)))
+            if "odafileconverter" in p_norm and not p_norm.startswith(cdir_norm):
+                return False
+            return _orig_isfile(p)
+
+        try:
+            for k in saved_env:
+                os.environ.pop(k, None)
+            with mock.patch.object(check_env, "DEFAULT_VENDOR_CACHE", ecache), \
+                 mock.patch.object(check_env.shutil, "which", return_value=None), \
+                 mock.patch.object(check_env.glob, "glob", return_value=[]), \
+                 mock.patch("os.path.isfile", side_effect=_iso_isfile):
+                res = check_env.check_deps(
+                    importer=lambda _n: "3.0.0",
+                    version_info=(3, 13, 0),
+                    skill_root=cdir,
+                    include_converters=True,
+                )
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        return (res.get("converters") or {}).get("cadcraft") or {}
+
+    cc_missing = _check_cadcraft_manifest("no-urls", {"path": "cadcraft/cadcraft-cli.exe"})
+    cc_null = _check_cadcraft_manifest("null-urls", {"path": "cadcraft/cadcraft-cli.exe", "urls": None})
+    cc_empty = _check_cadcraft_manifest("empty-urls", {"path": "cadcraft/cadcraft-cli.exe", "urls": ["  "]})
+    cc_valid = _check_cadcraft_manifest("valid-urls", {
+        "path": "cadcraft/cadcraft-cli.exe",
+        "urls": ["https://example.invalid/dwg-audit/cadcraft-cli.exe"],
+    })
+
+    check(cc_missing.get("manifest_has_cadcraft") is True and cc_missing.get("autofetch_ready") is False,
+          "V241-5 check_env cadcraft 缺失 urls 字段时 autofetch_ready=False",
+          "cc=%r" % (cc_missing,))
+    check(cc_null.get("manifest_has_cadcraft") is True and cc_null.get("autofetch_ready") is False,
+          "V241-5 check_env cadcraft urls=null 时 autofetch_ready=False",
+          "cc=%r" % (cc_null,))
+    check(cc_empty.get("manifest_has_cadcraft") is True and cc_empty.get("autofetch_ready") is False
+          and cc_valid.get("autofetch_ready") is True,
+          "V241-5 check_env cadcraft 空白 urls 判 False，含有效下载 URL 对照判 True",
+          "empty=%r valid=%r" % (cc_empty.get("autofetch_ready"), cc_valid.get("autofetch_ready")))
 
 
 # --------------------------------------------------------------------------
