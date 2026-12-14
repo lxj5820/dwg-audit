@@ -1,0 +1,87 @@
+# 工具脚本
+
+> 这一层只管「怎么算」，不管「判得对不对」。判定口径在 `../standards/`，报告格式在 `../output/`。
+> 日常审图不需要单独调这些脚本，`../workflow/run_all.py` 已经按顺序串好。
+
+## 可执行脚本
+
+| 脚本 | 输入 | 输出 | 谁调 |
+|---|---|---|---|
+| `dwg2dxf.py` | DWG / DXF + 输出目录 | `drawing.dxf`（已剥 OLE）、`raw/`（原件）、`ole/` | run_all 第 1 步 |
+| `ole.py` | DXF（含 OLE） + 输出目录 | `ole/NN_<handle>.png` / `.bin` / `manifest.json` | dwg2dxf 内部调 |
+| `render_pages.py` | DXF + `img/` 目录 | `pageN.svg` × 四套配色、`pages.json` | run_all 第 2 步 |
+| `voids.py` | DXF + `pages.json` | `voids.json`（叉号 bbox / 覆盖页 / 分级） | run_all 第 3 步 |
+| `audit.py` | DXF + `pages.json` + `[--hw 产品库]` | `facts.json` | run_all 第 4 步 |
+| `page_analysis.py` | `facts.json` + 输出目录 | `pages_analysis.json`（每页带 `ole_count`）、`cabinets.json` | run_all 第 5 步 |
+| `ole_overlay.py` | 输出目录 | `ole_pages.json`（每页每个 OLE 的百分比矩形） | run_all 第 6 步 |
+| `auto_marks.py` | `report.json` + `facts.json` + `voids.json` | `marks.json`（从 issues 反推图面锚点） | report.py 第 1 步 |
+| `markup_issues.py` | 输出目录 + `marks.json` | `img/marked/*`，回写 `pages_analysis.json` | report.py 第 2 步 |
+| `build_html.py` | 输出目录 + `report.json` + 目标 HTML | 报告（`--single` 为单文件） | report.py 第 3 步 |
+| `validate_report.py` | 工作目录 + `[report.json]` | 校验 `report.json` 铁律、红线编号、分数一致性与 `overrides[]` | report.py 自动调 / 单独跑 |
+| `visual_verify.py` | 工作目录 + `--auto`（或页码） | `visual/*.png` + `visual/visual_checks.json`（供多模态复核） | 按需单独跑 |
+| `build_hw_library.py` | 产品明细 xlsx | `standards/hardware-library.json` | 换产品库时 |
+| `fetch_vendor.py` | `--check` / `--force` / `--offline-copy` | 按 `vendor/vendor.json` 补装转换器二进制到 cache | 缺转换器时 |
+| `publish_vendor.py` | 本地二进制 | 生成/更新 `vendor/vendor.json` 清单 | 发版时 |
+| `package_skill.py` | 输出目录 + `[--wrapped]` + `[--no-vendor]` | 可分发 zip + SHA256（默认裸根） | 发版时 |
+| `publish_release.py` | `--zip` / `--asset` / `--manifest-only` | 发布 GitHub Release 并回写 `release/manifest.json` | 发版时 |
+| `update_skill.py` | `--check` / `--update` / `--clean-only` | 云端版本检查、原子替换与旧版本目录清理 | 发版后 / 启动检查 |
+
+## vendor 二进制：内置优先，缺失按需下载
+
+- 完整包里 `vendor/cadcraft/cadcraft-cli.exe` 与 `vendor/odacvt/` 都已内置，`dwg2dxf.find_cadcraft()` / `find_oda()` 直接命中，**不需要联网**。
+- 轻量包（`--no-vendor`）不含二进制：`find_cadcraft()` 会调 `_autofetch_cadcraft()` 按 `vendor/vendor.json` 的 urls 下载到 `~/.workbuddy/cache/dwg-audit/vendor`（sha256 校验后原子替换）。
+- 关闭自动下载：`DWG_AUDIT_NO_AUTOFETCH=1`。手动补装：`python tools/fetch_vendor.py --offline-copy <文件或目录>`。
+- **`vendor.json` 目前只登记 cadcraft**：ODA 没有云端托管地址，需整目录放在 `vendor/odacvt/` 或用 `ODA_CONVERTER` 指向外部安装。
+
+## 标注框的两条硬规矩（2026-12-12）
+
+1. **多行 MTEXT 必须按行定位**：`audit.py` 给每个多行 MTEXT 附 `mt_lines`（逐行 bbox），
+   `auto_marks.match_line_box()` 与 `markup_issues._line_box_of()` 在其中找锚点命中的那一行，只框这一行。
+   实测事故：11 行设计信息块高 1075（17.9 倍字高），旧逻辑拿整块当锚点，框 981×83 罩住整列信息栏。
+2. **尺寸护栏**：出框前 `markup_issues._too_big()` 校验，单框面积 > 页面积 6%、或宽/高 > 页边 35%，
+   判定定位失败 → **不画框**（问题文字仍由 `build_html` 渲染到页脚）。宁可不画，也不画一个误导人的大框。
+
+## 共享模块（与其它脚本同级，直接 import）
+
+| 模块 | 作用 |
+|---|---|
+| `paginate.py` | 图框识别：重复大块 → 「图框」图层聚类 → 重复锚点文字 → 单页兜底 |
+| `themes.py` | SVG 换色与线宽锁定，四套配色都走它 |
+
+## 数据流
+
+```
+DWG ──dwg2dxf──> drawing.dxf ──render_pages──> pageN.svg + pages.json
+                    │                              │
+                    ├──ole──> ole/*.png            │
+                    │                              ↓
+                    └──audit──> facts.json ──page_analysis──> cabinets.json
+                                        │
+                                        ↓  （你按 standards 判定，写 report.json）
+                              build_html + ole_pages.json ──> report.html
+```
+
+`facts.json` 是唯一事实源。判定只看它和 `cabinets.json`，不要再去解析 DXF。
+
+## 速度与内存
+
+- `render_pages.py` 默认用 `min(4, CPU 数)` 个子进程算包围盒和逐页出图；小于 2MB 的图直接串行。
+  环境变量 `DWG_AUDIT_WORKERS=1|2|4` 可限进程数。进程池起不来或子进程被杀会自动改串行，产物不变。
+- 多进程时每个子进程各持一份图纸，十几 MB 的 DXF 峰值内存 1.2–1.4GB；内存紧张就把进程数调小。
+- `voids.py` 的块展开走「只复制线段」的捷径（依赖 ezdxf 的 `copy_strategy` 参数），旧版 ezdxf 自动退回原生展开，只是慢。
+- 改了这几个脚本要回归：拿 `pages.json` 和各个 JSON 跟旧产物逐字节比。**不要拿 SVG 做逐字节回归**——
+  ezdxf 渲染的虚线起点在进程间有末位抖动，同一份代码连跑两次都会有页面不同。
+
+## 加新脚本时的约定
+
+1. 单文件、`sys.argv` 传参、不引第三方网络或 GUI 依赖
+2. 输出 JSON 或写文件，**不要在 stdout 里讲故事**（run_all 会捕获并原样转出）
+3. 路径一律 `os.path.join`，中文路径不加引号也能跑（Windows 下由调用方处理引号）
+4. 共享函数放 `tools/` 下独立文件（如 `paginate.py` / `themes.py`），用 `from X import Y` 引用；不要再往子目录塞——子目录会被打包与拷贝流程漏掉
+5. 新增脚本要同步更新本文件与 `../workflow/WORKFLOW.md` 的步骤说明
+
+
+## 2.3.3 新增脚本
+
+- **`tools/validate_report.py`**：校验 `report.json` 是否符合铁律（禁止第 0 页写入、禁用 R8/R11/R12、跳过作废页、五组分数与总分一致、校验可选 `overrides[]` 结构），`workflow/report.py` 默认自动调用。
+- **`tools/visual_verify.py`**：自动筛选存疑页（`--auto`）或按指定页/区域导出高清白底 PNG，输出 `visual/visual_checks.json` 供多模态模型二次视觉复核；支持上层通过 `run(doc, outdir, ...)` 传入已加载 `ezdxf` `doc` 对象免重复解析（依赖 `matplotlib`）。

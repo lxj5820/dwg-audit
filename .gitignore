@@ -1,0 +1,45 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local metadata, backups, packages & logs (aligned with tools/package_skill.py)
+_user_meta.json
+*.bak
+*.bak-*
+*.old-*
+*.failed-*
+*.log
+*.zip
+
+# IDE & OS clutter
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Large converter binaries (~120MB total; distributed via Releases / full bundle)
+# vendor/vendor.json remains tracked
+vendor/cadcraft/
+vendor/odacvt/
+
+# Temporary audit run outputs at repo root
+/dist/
+/tmp/
+/work_tmp/
+/img/
+/ole/
+/raw/
+/visual/
+/facts.json
+/facts_summary.json
+/pages_analysis.json
+/cabinets.json
+/voids.json
+/ole_pages.json
+/marks.json
+/view-integrity.json
+/view-integrity.md
+/report.json
+/report.html

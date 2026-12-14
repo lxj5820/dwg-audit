@@ -1,0 +1,22 @@
+{
+  "name": "dwg-audit",
+  "version": "2.3.17",
+  "updated": "2026-12-14",
+  "description": "本地版本清单。update_skill.py 用 version 做本地版本基线。update.manifest_url 指向 GitHub 仓库 release/manifest.json（由 tools/publish_release.py 发版时自动回写）；check_on_start=true 表示开工前跑 --check，失败静默跳过。",
+  "update": {
+    "manifest_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json",
+    "channel": "stable",
+    "check_on_start": true,
+    "preserve": [
+      "_user_meta.json"
+    ]
+  },
+  "bundle": {
+    "kind": "full",
+    "vendor": [
+      "cadcraft",
+      "odacvt"
+    ],
+    "note": "内置两套转换器：cadcraft-cli 0.8.0（Windows x64，仅 CLI）与 ODAFileConverter 27.1.0（含全部依赖 DLL/Qt 插件，需整目录保留）。auto 引擎检出天正/自定义对象时自动改用 ODA 保住墙门窗，无需另装"
+  }
+}

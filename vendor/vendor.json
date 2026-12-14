@@ -1,0 +1,18 @@
+{
+  "$comment": "大文件清单。vendor/ 里只放这份清单和小文件，二进制按需从 urls 下载。换存储只改 urls，不动代码。",
+  "version": 1,
+  "updated": "2026-12-13",
+  "cache_dir": "~/.workbuddy/cache/dwg-audit/vendor",
+  "files": [
+    {
+      "path": "cadcraft/cadcraft-cli.exe",
+      "size": 53282160,
+      "sha256": "e82db267b3d6129b812eb6687608c8097066429afb0c76f9d2d162a76004edd3",
+      "exec": true,
+      "urls": [
+        "https://github.com/lxj5820/dwg-audit/releases/download/vendor-cadcraft-0.8.0/cadcraft-cli.exe"
+      ],
+      "note": "GitHub Releases 长期资产（裸 exe，无需解包）。旧版临时托管链接已 502 失效，已弃用。"
+    }
+  ]
+}

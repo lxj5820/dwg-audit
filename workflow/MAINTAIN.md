@@ -1,0 +1,99 @@
+# 维护与发布
+
+> 日常审图不需要看这一页。只在发版、换产品库、查更新时用。
+
+## 更新与版本检查
+
+默认**不自动安装更新**（开机检查仅 `--check` 提示，不改文件）：审图过程中换脚本会导致结果不可复现，执行更新必须由人显式触发：
+
+```bash
+python tools/update_skill.py --check                       # 只查云端有没有新版本
+python tools/update_skill.py --update --yes                # 下载、校验、备份、替换并默认自动清理旧版本
+python tools/update_skill.py --update --yes --keep-backups 1  # 更新后保留最近 1 份旧版本备份
+python tools/update_skill.py --update --yes --no-clean     # 更新后不清理旧版本目录（排查问题时用）
+python tools/update_skill.py --clean-only                  # 不联网，只清理遗留的 .bak-/.old-/.failed-
+```
+
+临时换云端清单地址：
+
+```bash
+python tools/update_skill.py --check --manifest-url "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json"
+# 或设置环境变量 DWG_AUDIT_MANIFEST_URL
+```
+
+### 云端托管什么
+
+云端只需两个文件，放在可 HTTPS 访问的静态目录 / COS / OSS / S3 / Git Releases 均可：
+
+1. 版本 zip：`SKILL.md` 必须在 zip 第一层（裸根布局，默认）；旧的多一层 `dwg-audit/` 包装布局用 `--wrapped` 生成，更新器两种都认。
+2. `manifest.json`：
+
+```json
+{
+  "name": "dwg-audit",
+  "version": "1.2.1",
+  "updated": "2026-11-19",
+  "package_url": "https://你的域名/dwg-audit/dwg-audit-1.2.1.zip",
+  "sha256": "zip 文件的 SHA256",
+  "changelog_url": "https://你的域名/dwg-audit/CHANGELOG.md"
+}
+```
+
+`sha256` 是 zip 文件本身的 SHA256，不是某个内部文件的哈希；更新器会强制校验，缺 `sha256` 时拒绝更新
+（确需跳过才显式加 `--allow-no-sha256`）。`package_url` 可写相对路径，会按 manifest 地址解析。
+
+### 本地怎么指到云端
+
+查看或修改 skill 根目录 `manifest.json`：
+
+```json
+{
+  "version": "2.3.16",
+  "update": {
+    "manifest_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json",
+    "channel": "stable",
+    "check_on_start": true,
+    "preserve": ["_user_meta.json"]
+  }
+}
+```
+
+`version` 必须与 `SKILL.md` frontmatter 一致；两者不一致时以 `SKILL.md` 为准。
+当前云端清单默认已指向 GitHub 仓库 `lxj5820/dwg-audit` 的 `release/manifest.json`（由 `tools/publish_release.py` 发版时自动回写）；如需私有部署，再替换为自有 HTTPS 地址（勿使用占位地址）。
+
+### 更新器做了什么
+
+- 只比较 `manifest.version` 与本地版本，版本相同或更低时不更新（`--force` 可强制重装）。
+- 下载后校验 SHA256、检查 zip 根目录与成员路径，拒绝绝对路径、`..` 穿越和符号链接。
+- 更新前把当前目录整份备份到安装目录同级：`dwg-audit.bak-<版本>-<时间戳>`。
+- 解压后保留 `update.preserve` 列出的本地文件（默认 `_user_meta.json`），再做目录原子替换。
+- 替换后复核新目录版本；不一致立即回滚到原目录，失败版本另存为 `*.failed-*`。
+- 更新成功后默认自动清理同级遗留的 `.bak-` / `.old-` / `.failed-` 目录（等价 `--keep-backups 0`）；可用 `--keep-backups N` 保留最近 N 份、`--no-clean` 排查时暂不清理，或随时跑 `--clean-only` 离线清理。
+- 安装路径不变，仍是 `<skills目录>\dwg-audit`。
+
+### 打包与发版（`package_skill.py` + `publish_release.py`）
+
+> **安全边界（务必知悉）**：`update_skill.py` 会下载 zip、校验 SHA256 后**覆盖本技能自身目录**——删除/替换范围仅限安装目录内的 stage、目标目录与备份目录，不碰安装根之外。因此托管云端 `manifest.json` 的地址就是信任根：只放自有 HTTPS 静态目录 / COS / OSS / S3 / Git Releases，不要指向第三方。不需要启动检查时保持 `update.check_on_start: false`，或不执行 `--update`。
+
+1. **打包 zip**（自动排除 `__pycache__`、`*.bak`、`_user_meta.json`，默认裸根布局并打印 SHA256）：
+
+```bash
+python tools/package_skill.py "<输出目录>"              # 完整包（裸根，含 cadcraft + odacvt，约 200MB）
+python tools/package_skill.py "<输出目录>" --wrapped    # 旧格式：zip 根多一层 dwg-audit/
+python tools/package_skill.py "<输出目录>" --no-vendor  # 轻量包，仅 400KB 级，需自备 cadcraft 或 ODA
+```
+
+2. **发布到 GitHub Releases 并自动回写清单**（默认仓库 `lxj5820/dwg-audit`）：
+
+```bash
+python tools/publish_release.py --zip "<输出目录>/dwg-audit-<版本>.zip" --dry-run  # 演练
+python tools/publish_release.py --zip "<输出目录>/dwg-audit-<版本>.zip"            # 建/复用 Release → 传 zip → 算 sha256 → 回写 release/manifest.json
+python tools/publish_release.py --zip "<输出目录>/dwg-audit-<版本>.zip" --force    # 同名附件存在时先删后传
+python tools/publish_release.py --zip "<输出目录>/dwg-audit-<版本>.zip" --manifest-only  # 只刷新 release/manifest.json
+# 单独发 vendor 二进制资产（不碰清单、不进版本比对）：
+python tools/publish_release.py --tag "vendor-cadcraft-0.8.0" --asset "<路径/cadcraft-cli.exe>" --skip-manifest
+```
+
+- 凭据查找顺序（仅进程内存使用，不落盘、不打印）：`--token-file <路径>` → 环境变量 `GITHUB_TOKEN` / `GH_TOKEN` → `~/.workbuddy/github_token_dwg-audit.txt`。
+- 发版后本地运行 `python tools/update_skill.py --check` 验证新版本可被识别。
+

@@ -1,0 +1,117 @@
+---
+name: dwg-audit
+display_name: 深化图纸验收
+display_name_en: DWG Shop Drawing Audit
+version: 2.3.17
+updated: 2026-12-14
+author: 薛健
+category: office
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash
+description: "审核深化设计 DWG 图纸是否符合《深化图纸输出标准》，输出单文件 HTML 验收报告（评分、红线命中、逐页矢量预览、OLE 嵌入对象回贴、问题点精准框标注、修改意见）。当用户说「审核/验收/检查这张图纸」「这份深化图合不合规/能不能下单」「跑一遍深化图纸输出标准」，或提供 .dwg/.dxf 深化图纸路径时使用。覆盖图框分页、视图完整性（按图纸名称分柜、跨图框合并；门图≡立面图，带柜门须结构图+剖面图，橱柜不要求结构图）、字号、图层、信息栏缺项、订单编号格式（ZD-/BJ-）、联系方式与栏位归属、五金名称与产品库一致性；DWG 转 DXF 双引擎（cadcraft + ODA）内置，天正/浩辰图自动走 ODA。判定范围严格限定在图框内，打叉作废区域不复核、报告末尾单列。不触发：非 DWG/DXF 的图纸格式、纯绘图改图、仅要图纸转图片、与该标准无关的通用 CAD 问答。"
+description_zh: "审核深化设计 DWG 图纸是否符合《深化图纸输出标准》，产出单文件 HTML 验收报告（评分、红线命中、逐页矢量预览、OLE 回贴、问题框标注、修改意见）。触发：「审核/验收/检查这张图纸」「合不合规/能不能下单」「跑一遍深化图纸输出标准」，或给出 .dwg/.dxf 深化图路径。不触发：其他图纸格式、纯绘图改图、仅要图纸转图片、与该标准无关的 CAD 问答。"
+description_en: "Audits detailed (shop) drawing DWG files against the internal Shop Drawing Output Standard and produces a single-file HTML acceptance report with scores, red-line hits, paginated vector previews, re-embedded OLE objects, issue callout boxes and revision comments. Use when the user asks to audit, check or accept a drawing, asks whether a shop drawing is compliant or ready for production, or supplies a .dwg/.dxf shop drawing path. Covers frame pagination, four-view completeness, font sizes, layers, missing title-block fields, order-number format, contact-field ownership and hardware-name consistency with the product library; DWG-to-DXF conversion ships two engines (cadcraft + ODA). Scope is limited to inside the drawing frame; crossed-out void areas are not re-checked. Do not trigger for non-DWG/DXF formats, pure drafting or editing, image-only conversion, or generic CAD questions."
+---
+
+# DWG 深化图纸验收
+
+> 版本 **2.3.17** · 变更见 `CHANGELOG.md`
+
+把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
+
+**核心分工：脚本只产事实与出图，红线判定由你按判据条文完成。** 不要把判定交给正则——本 skill 的历史误判全出在这一步。
+
+## 目录
+
+| 目录 | 放什么 | 什么时候动 |
+|---|---|---|
+| `tools/` | 全部执行脚本（转换、抽取、渲染、报告） | 改实现 |
+| `workflow/` | 流程编排 `run_all.py`、流程说明 | 改流程 |
+| `standards/` | **审图标准**：红线、打分、五金库 | 改判据 |
+| `output/` | **输出标准**：报告字段、主题、版式 | 改报告 |
+| `vendor/` | 转换器二进制：`cadcraft/`（53MB）+ `odacvt/`（ODA 27.1.0，70MB，需整目录保留） | 升级引擎 |
+| `samples/` | 回归样本 | 加用例 |
+
+## 依赖（完整包，无需额外下载）
+
+- Python 3.10+，核心包：`ezdxf`、`olefile`、`Pillow`；视觉复核额外需要 `matplotlib`
+  （`pip install -r requirements.txt`，一行装齐；`matplotlib` 在文件里默认注释，需要时取消注释）
+- DWG 转换器**两套都已内置**，零配置：
+  - `vendor/cadcraft/cadcraft-cli.exe`（默认引擎，快）
+  - `vendor/odacvt/ODAFileConverter.exe`（ODA 27.1.0，天正/浩辰图兜底；**必须整目录保留**，`.dll`/`.tx`/`platforms/`/`imageformats/` 缺一不可）
+  - `--engine cadcraft|oda|auto`，`auto` 检出天正/自定义对象痕迹时自动改走 ODA；也可用环境变量 `CADCRAFT_CLI` / `ODA_CONVERTER` 指向外部副本覆盖内置
+
+## 命令速查
+
+```bash
+# 六步流水线：抽 OLE + 剥离 → 分页矢量 → 叉号检测 → facts.json / facts_summary.json → 归柜 → OLE 位置
+python workflow/run_all.py "<图纸.dwg>" "<工作目录>"
+
+# 视觉复核（自动筛选存疑页并导出高清整页 + 信息栏 PNG，供多模态模型二次核验）
+python tools/visual_verify.py "<工作目录>" --auto
+
+# 写完 report.json 后，一条命令出报告：校验 report.json → 自动标注 → 画框 → 出 HTML
+python workflow/report.py "<工作目录>" --out "<输出>.html"
+
+# 单独校验 report.json（铁律、红线编号、分数一致性、overrides[] 留痕）
+python tools/validate_report.py "<工作目录>"
+
+# 一键跑合成 DXF 回归测试集
+python tests/test_regression.py
+
+# 只要 HTML、不要自动标注时
+python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<输出>.html" --single
+
+# 检查/安装新版本（云端清单默认指向 GitHub Releases）
+python tools/update_skill.py --check          # 只报版本差异，不改动任何文件
+python tools/update_skill.py --update --yes   # 备份 → 换目录 → 失败自动回滚 → 自动清旧版本
+python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.failed-（不联网）
+```
+
+常用参数：`--engine cadcraft|oda`、`--keep-ole`（不剥离）、`--resume`（跳过已有产物断点续跑）、`--force "客户姓名"`（分页锚点）、
+`--frames "x0,y0,x1,y1;..."`（手工给页框，最后手段）。
+
+> **审图读取建议**：判定红线时优先读取精简版 `facts_summary.json` 与 `cabinets.json`，仅在需要核对某页原始文字坐标时再查阅完整 `facts.json`。遇到信息栏配对为空、视图缺失（含 `door_assumed: true` 需确认是否真带门）或联系方式归属存疑时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 并结合视觉复核，降低纯文本误判。
+
+## 启动检查（每次开工前跑一次，不打扰用户）
+
+开工前先跑 `python tools/update_skill.py --check`，按返回结果分流：
+
+| `--check` 结果 | 该怎么做 |
+|---|---|
+| `status: ok` 且版本相同 | **什么都不说**，直接进入审图 |
+| `status: ok` 且 `remote > local` | 一句话提示：「dwg-audit 有新版 X.Y.Z（当前 A.B.C），要更新吗？」等用户决定，**不要自动 `--update`** |
+| 报「占位地址 / 未配置」、网络失败、HTTP 4xx/5xx | **静默跳过**，继续审图。更新检查失败绝不允许打断或延迟正事 |
+| `--check` 环境本身有问题（缺 python、脚本不存在） | 静默跳过，不要花时间排查 |
+
+硬规矩：
+
+- **只查不装**。`--update` 必须由用户明确说「更新」才执行（它会整体替换技能目录）。
+- 一次会话只查一次，不要每页/每步都查。
+- 用户明确说「不要检查更新」「离线跑」时，整轮跳过，不再提示。
+
+## 去哪读什么
+
+| 要做的事 | 读这个 |
+|---|---|
+| 跑流程、看产物结构、排查失败 | `workflow/WORKFLOW.md` |
+| 判红线（R1–R10、R13–R16，**R8 已停用**；R9/R14 看 `facts.json.template`） | `standards/redlines.md` |
+| 查打叉作废区域（不复核） | `voids.json` + `standards/redlines.md`「不复核区域」 |
+| 打六组架构分数（A–E 五组计分共 100 分，35 个有效计分点；F 组仅检验不计分） | `standards/scoring.md` |
+| 核五金名称与产品库 | `standards/README.md` 末节 + `standards/hardware-library.json` |
+| 写 report.json | `output/report-schema.md` |
+| 调报告配色与版式 | `output/README.md` |
+| 看视图完整性结论（按图纸名称跨页合并） | `view-integrity.md` + `view-integrity.json` |
+| 发版、换产品库、查更新 | `workflow/MAINTAIN.md` |
+| 每个脚本吃什么吐什么 | `tools/README.md` |
+
+## 三条铁律
+
+1. **只判图框内**（`page >= 1`）。客户原图区（`page == 0`）不判红线、不扣分，没有任何例外。
+2. **脚本不给结论**。`facts.json` 里只有事实与证据；判不判、判多重，按 `standards/` 的条文来。
+3. **原图区不写进正文**。原图区（`page == 0`）的经销商名、设计师电话、旧标注不进 `redlines[]` / `issues[]`，也不扣分。
+
+## 边界
+
+- 只读本地文件；图纸不上传任何外部服务
+- 不改原图；`raw/` 里的转换原件与本 skill 无关，不要删
+- 精确工程量、报价口径仍需人工复核图块口径

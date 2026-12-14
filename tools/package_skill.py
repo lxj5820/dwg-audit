@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""打包 dwg-audit 为可分发的 zip。
+
+用法:
+    python tools/package_skill.py [输出目录] [--wrapped] [--no-vendor]
+
+布局:
+    · 默认裸根（bare）：SKILL.md 直接位于 zip 第一层，符合技能包通用形态，
+      解压后任意目录名都能直接作为技能目录使用
+    · --wrapped：zip 根多一层 dwg-audit/ 包装（旧格式，仅供既有 updater 校验）
+规则（与 update_skill.py 的 validate_zip 对齐）:
+    · zip 根必须包含 SKILL.md（裸根在其第一层，包装层在其下一层）
+    · 不含绝对路径、.. 穿越、符号链接
+    · 排除 __pycache__ / *.pyc / *.bak / *.zip / _user_meta.json
+    · --no-vendor 生成轻量包（不含 vendor/ 下全部转换器，约 200MB → 400KB）
+输出: <输出目录>/dwg-audit-<版本>[-wrapped][-lite].zip，并打印 zip 路径、体积、SHA256。
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import zipfile
+
+SKILL_NAME = "dwg-audit"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode"}
+EXCLUDE_FILES = {"_user_meta.json", "Thumbs.db", ".DS_Store"}
+EXCLUDE_EXT = (".pyc", ".pyo", ".bak", ".zip", ".log")
+
+
+def read_version():
+    with open(os.path.join(ROOT, "SKILL.md"), encoding="utf-8") as fh:
+        head = fh.read(4000)
+    m = re.search(r"^version:\s*(\S+)\s*$", head, re.M)
+    if not m:
+        raise SystemExit("SKILL.md frontmatter 里没有 version")
+    return m.group(1)
+
+
+def collect(with_vendor=True):
+    files = []
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS]
+        if not with_vendor and os.path.basename(dirpath) == "vendor":
+            dirnames[:] = []
+            continue
+        if not with_vendor and os.sep + "vendor" + os.sep in dirpath + os.sep:
+            continue
+        for fn in filenames:
+            if fn in EXCLUDE_FILES or fn.lower().endswith(EXCLUDE_EXT):
+                continue
+            full = os.path.join(dirpath, fn)
+            files.append((full, os.path.relpath(full, ROOT).replace("\\", "/")))
+    return sorted(files)
+
+
+def main():
+    args = sys.argv[1:]
+    with_vendor = "--no-vendor" not in args
+    wrapped = "--wrapped" in args
+    args = [a for a in args if a not in ("--no-vendor", "--wrapped")]
+    outdir = os.path.abspath(args[0]) if args else os.path.dirname(ROOT)
+    os.makedirs(outdir, exist_ok=True)
+
+    version = read_version()
+    suffix = ("" if with_vendor else "-lite") + ("-wrapped" if wrapped else "")
+    zip_path = os.path.join(outdir, "%s-%s%s.zip" % (SKILL_NAME, version, suffix))
+    if os.path.exists(zip_path):
+        os.remove(zip_path)
+
+    files = collect(with_vendor)
+    if not any(rel == "SKILL.md" for _, rel in files):
+        raise SystemExit("收集结果缺少 SKILL.md，终止打包")
+
+    prefix = "%s/" % SKILL_NAME if wrapped else ""
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for full, rel in files:
+            zf.write(full, prefix + rel)
+
+    h = hashlib.sha256()
+    with open(zip_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+
+    print(json.dumps({
+        "zip": zip_path,
+        "version": version,
+        "layout": "wrapped" if wrapped else "bare",
+        "vendor": with_vendor,
+        "files": len(files),
+        "mb": round(os.path.getsize(zip_path) / 1048576, 2),
+        "sha256": h.hexdigest(),
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
