@@ -69,7 +69,7 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 不看大小和角度。详细口径见 `standards/redlines.md`「不复核区域」。
 
 
-读 `standards/redlines.md`，对照 `facts.json`、`pages_analysis.json`、`cabinets.json` 逐条判红线（R1–R10、R13–R16，**R8 已停用**）。
+读 `standards/redlines.md`，对照 `facts.json`、`pages_analysis.json`、`cabinets.json` 逐条判红线（12 条生效：R1–R7、R9–R10、R13、R15–R16；**R8、R14 已停用**）。
 
 **第一步永远是定范围：只判图框内，原图区不判。**
 
@@ -84,10 +84,9 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 | `contact_hits[]`（图框内） | `contact_hits_original[]`（原图区，只看不判） |
 | `other_hits` | `other_hits_original` |
 | `dim_layers_frame` | `dim_layers`（含原图旧标注） |
-| `title_block[]`（已排除原图图签） | 手工按坐标配对的 图签字段 |
-| `key_info`、`small_text_body` | 全图 `texts` 里捞 |
-| `cabinets[]`（按图纸名称归柜） | `pages_analysis[].views` 单页视图 |
-| `texts[].is_frame == false` 的字号（`small_text_body`） | `is_frame == true` 的图框文字（栏名/栏值/设计信息/页码/日期，字高一律不检测） |
+| `title_block[]`（仅右侧信息栏，已排除原图图签与底部固定栏） | 手工按坐标配对的图签字段或底部固定栏名行 |
+| `key_info` | 全图 `texts` 里捞 |
+| `cabinets[]`（按图纸名称归柜；花色表等归 `kind: "cover"` 豁免） | `pages_analysis[].views` 单页视图 |
 
 原图区不做任何判断。R8（是否保留并画叉）已于 2026-11-20 停用——无法可靠识别哪块是原图区。
 
@@ -104,15 +103,15 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 
 - 一个柜放不进一个图框时会拆成多张图框（图纸名称相同），视图分散在各页；按页判会把这类柜子误判成缺视图
 - 逐柜看 `complete` / `missing`；`missing` 非空才命中 R6，`pages` 写明是几页合并后仍缺
-- `kind: "cover"`（封面/目录/说明页）`judgeable: false`，不判四视图
+- `kind: "cover"`（封面/目录/说明/报价/布置/水电点位及花色表/汇总表/清单等 A/B 两类非柜体页）`judgeable: false`，双重豁免 R6 视图检查与 A2 留白，且 `visual_verify.py --auto` 自动跳过
 - 门图 ≡ 立面图（已移除 `door_source` / `door_weak`，不再作为独立视图类型判定）
 - 图纸名称为空的页不单独成柜、不参与 R6 判定，统一归入 `cabinets.json.unassigned_pages`（`judgeable: false`）；缺图纸名称按 R13 / C2 处置，不得重复判 R6
 
 ### 3. 打分
 
-读 `standards/scoring.md`，按六组架构（A–E 五组计分共 100 分，35 个有效计分点；F 组只检验不计分）打分。每点按达成度五档（100/75/50/25/0）× 权重，不要凭感觉给 60%、80%。红线命中后仍要算分（诊断用），**结论由红线决定**。
+读 `standards/scoring.md`，按六组架构（A–E 五组计分共 100 分，**34 个有效计分点**；F 组只检验不计分）打分。每点按达成度五档（100/75/50/25/0）× 权重，不要凭感觉给 60%、80%。红线命中后仍要算分（诊断用），**结论由红线决定**。
 
-打分范围和红线一致：**原图区不扣分，图框文字不检测字高**。A3 已停用，其 5 分已并入 A1/A2/A4；R6/R7 缺视图不在 B 组重复扣分（具体样本集算分口径见 `standards/scoring.md`）；D 组看 `dim_layers_frame`；E1 只看 `is_frame == false` 的正文（`small_text_body`），图框栏名、栏值、设计信息、页码、日期全部豁免；E4 看图框内图层与块使用情况。原图里那几百条旧标注、旧字号不算本次质量问题。
+打分范围和红线一致：**原图区不扣分，底部固定栏与左侧边框不审，E1 字高审核已停用**。A3 已停用（5 分并入 A1/A2/A4）；E1 已停用（E 组 5 分重分配为 E2=1/E3=2/E4=2）；R6/R7 缺视图不在 B 组重复扣分（具体样本集算分口径见 `standards/scoring.md`）；A2 不对 `kind == "cover"` 非柜体页因留白过多扣分；D 组看 `dim_layers_frame`；E4 看图框内图层与块使用情况。
 
 ### 4. 写 report.json
 
@@ -121,10 +120,10 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 - `evidence` 写实测值和位置，不写"不符合要求"
 - `fix` 写具体改法，不写"请整改"
 - A–E 五组 `get` 之和必须等于 `score`，`max` 之和为 100（F 组不进 `scores[]`，只在 `issues[]` 出结论）
-- **每组都要写 `items`**（子项 id/name/get/max，对应 35 个有效计分点，原 37 条含 A3 停用与 F 组不计分），报告的「分项得分」会展开成彩色标签，审图人一眼能看到是哪个子项丢的分。组内 items 之和必须等于该组 `get`
-- `manual[]` 必须列机检覆盖不到的项（PDF 打印样式、尺寸内外口径、视图完整性语义含 `door_assumed` 与 `unassigned_pages`、**五金规格核对**等；R8 已停用，不得写入）
+- **每组都要写 `items`**（子项 id/name/get/max，对应 34 个有效计分点，原 37 条含 A3/E1 停用与 F 组不计分；**严禁写入 E1**），报告的「分项得分」会展开成彩色标签，审图人一眼能看到是哪个子项丢的分。组内 items 之和必须等于该组 `get`
+- `manual[]` 必须列机检覆盖不到的项（PDF 打印样式、尺寸内外口径、视图完整性语义含 `door_assumed` 与 `unassigned_pages`、未加载产品库时的五金名称终核；R8、R14、E1 已停用，五金规格不强制审核，均不得写入）
 - R6 的证据按柜写（「主卧衣柜 第3、4页 合并后仍缺立面图/结构图/剖面图/侧视图」），不要写成「第3页缺某视图」
-- 五金规格缺失只能写 `sev: "提示"`，不进红线、不扣分
+- 五金只核厂家/名称，不强制规格、不产生缺规格提示；客户自备直接放行无提示
 - **原图区的发现不得进 `redlines[]` 或 `issues[]`**，也不得因此扣分。要说明「本次未对原图区判定」，在 `manual[]` 里写一句，不要写成一堆问题项
 
 ### 5. 标注问题点（自动，不必手写 marks.json）
@@ -159,7 +158,7 @@ python tools/markup_issues.py "<工作目录>"
   "3": [
     {"no":"P3-1","anchor":"柜体颜色","pad":40,"sev":"致命","title":"R15 柜体材料颜色空白","desc":"…"},
     {"no":"P3-2","anchor":"B面立面图","pad":260,"sev":"一般","title":"B3 立面图表达不完整","desc":"…"},
-    {"no":"P3-3","anchor":"水阀","max_h":60,"pad":160,"sev":"一般","title":"E1 字高不足","desc":"…"},
+    {"no":"P3-3","anchor":"水阀","pad":160,"sev":"一般","title":"D4 俯视图标注遗漏","desc":"…"},
     {"no":"P3-4","bbox":[145200,-41475,146640,-41325],"sev":"致命","title":"…","desc":"…"}
   ]
 }
@@ -191,7 +190,7 @@ python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<工�
 ### 7. 汇报
 
 先给结论（分数、判定、红线条数），再列红线，再点出做得对的地方，最后说明需要人工复核的项。
-视图完整性结论按柜说（「主卧衣柜 2 张图框合并后缺结构图/剖面图」），不要按页报。五金规格提醒单独一句，别混进红线。
+视图完整性结论按柜说（「主卧衣柜 2 张图框合并后缺结构图/剖面图」），不要按页报。五金只核厂家/名称，不强求规格。
 
 ## OLE 嵌入对象（2.0 新增）
 
@@ -262,7 +261,7 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 - **页标题优先取信息栏「图纸名称」**：`page_analysis.py` 已这么做。如果报告里页标题是「俯视图 · 立面图」这类视图拼接，说明该页信息栏没填图纸名称（本身是 C2/A4 的问题），不是脚本出错。
 - **按页判视图完整性会误伤跨图框的柜子**：一个柜放不进一张图框时会拆两张，俯视在第3页、结构图在第4页；按页判就会给两份「缺视图」。判 R6 只读 `cabinets.json`（按「图纸名称」归柜、跨页合并视图），不要拿 `pages_analysis[].views` 逐页比。
 - **制图栏的姓名+电话是正常的**：`contact_hits[].allowed == true` 表示这是制图/绘图栏署名（或与制图栏同人的「设计师」栏），放行，不进红线也不扣分；只有 `customer_side` 且未放行的才判 R2。
-- **五金只核名称**：`key_info["五金"].verdict` 为 `name_mismatch` 才命中 R16；`need_confirm` 表示名称无法归类、只写了规格或没加载产品库，转人工，不要硬判。`no_spec` 只用于提醒，别拿来扣分。整改建议直接取 `items[].suggest`。
+- **五金只核厂家/名称**：`key_info["五金"].verdict` 为 `name_mismatch` 才命中 R16；`need_confirm` 表示名称无法归类、只写了规格或没加载产品库，转人工，不要硬判；规格不强制审核且无缺规格提示，客户自购直接放行。整改建议直接取 `items[].suggest`。
 - **产品库更新后要重跑编译**：`hardware-library.json` 由 `tools/build_hw_library.py` 生成，手工改会在下次重建时被覆盖。
 - **云端更新清单与校验**：`manifest.json` 的 `update.manifest_url` 默认已指向 GitHub 仓库 `lxj5820/dwg-audit` 的 `release/manifest.json`（自托管时替换成自有 HTTPS 地址，勿留占位地址）。云端 manifest 必须带 zip 的 SHA256；zip 默认裸根（`SKILL.md` 在第一层），旧的多层 `dwg-audit/` 布局更新器同样接受。
 - **标注框别只框住标题文字**：`anchor` 只能定位文字本身，标「视图缺失/结构表达不全/小字密集」这类问题时，框要圈住视图或文字块（用 `bbox` 或加大 `pad`），否则框看起来像标了个标签。出图后用 Edge 无头截图目检一遍再交付。
@@ -285,9 +284,9 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 - **R2 联系方式**：只禁止客户及客户方设计师，只读 `contact_hits[]`（图框内且已排作废页）；制图/绘图栏等我方署名（`allowed: true`）完全放行不扣分。
 - **R5 一框多柜**：允许同柜多面同页（不判 R5、不扣 A2），仅跨柜同框未拆分命中 R5。
 - **R6 视图完整性（按图纸名称跨页合并）**：读 `cabinets.json` 的 `required`/`missing`/`complete`；门图 ≡ 立面图，取消「剖面代侧视」（不以 `side_ok`/`side_source` 替代判定）；无图纸名称页统一归入 `unassigned_pages`（`judgeable: false`，按 R13/C2 处置不重复判 R6）；缺视图命中 R6/R7 时不在 B 组重复扣分。
-- **R9 / R10 / R13 / R14 / R15 / R16**：R9/R14 读 `facts.json.template`（新图框 `泛微图框-2026新` 或特批 `allowed` 通过、模板 `2026.11.24`）；R10 同查 `dim_layers_frame` 与 `dim_layers_frame_override`（防剔除放行层后空数组误判）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（五金只核名称，`match_by: "override"` 放行须留痕，`hints` 与 `no_spec` 仅提示不判红，设计信息栏允许空白）。
-- **E1 / E2（原 R11/R12 已降级）**：E1 先看 `font.min_text_height`（默认 60），`h ≥ min_text_height` 合格、`h < min_text_height` 扣分（读 `small_text_body_count`，图框文字豁免）；E2 打印样式查 PDF，未提供按 50% 计。
-- **局部口径覆盖（`standards/overrides/`）**：凡 `active_overrides[]` 含非空 `applied_effects`（或 `cabinets[].override_ids` 非空），写 `report.json` 时必须披露到 `policy_overrides[]`（与视觉复核 `overrides[]` 严格分轨）并在 `line` 注明放宽项数；治理边界见 `standards/README.md`。
+- **R9 / R10 / R13 / R15 / R16（R8、R14 已停用）**：R9 仅核对图框块名是否为 `泛微图框-2026新`（`frame_state` 为 `new` 或特批 `allowed` 通过）；图框仅审核右侧信息栏（底部固定栏与左侧边框不审）；R10 同查 `dim_layers_frame` 与 `dim_layers_frame_override`（防剔除放行层后空数组误判）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（五金只核厂家/名称，`match_by: "override"` 放行须留痕，`hints` 仅提示不判红，不强求规格，客户自备直接放行，设计信息栏允许空白）。
+- **E 组（E1 字高审核已停用，5 分重分配为 E2=1 / E3=2 / E4=2）**：不再审核字高 <60；E2 打印样式查 PDF，未提供按 50% 计。
+- **局部口径覆盖（`standards/overrides/`）**：有效白名单为 `R9`/`R13`/`R16`/`R6`/`R10` + `notes_for_reviewer`（旧配置中的 `R14`/`E1` 平滑忽略并报 `deprecated_rule`/`deprecated_only` warning）；凡 `active_overrides[]` 含非空 `applied_effects`（或 `cabinets[].override_ids` 非空），写 `report.json` 时必须披露到 `policy_overrides[]`（与视觉复核 `overrides[]` 严格分轨）并在 `line` 注明放宽项数；治理边界见 `standards/README.md`。
 
 ## 问题点精准标注（默认必做，见第 5 步）
 
@@ -309,5 +308,5 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 ## 2.3.3 流程补充
 
 1. **优先读取 `facts_summary.json`**：`run_all.py` 在保留完整 `facts.json` 的同时自动生成精简版 `facts_summary.json`（含右侧信息栏配对、关键项、三视图尺寸候选 `view_dim_checks`、以及 `active_overrides[]` / `override_diagnostics[]`），审图判定优先读它。
-2. **存疑页视觉复核**：遇到信息栏配对为空、视图缺失（含 `door_assumed: true`）或 `view_dim_checks` 候选冲突时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 二次核验；若有改判，在 `report.json` 中写入 `overrides[]` 留痕（注意与局部口径覆盖 `policy_overrides[]` 严格分轨）。
+2. **存疑页视觉复核**：遇到信息栏配对为空、视图缺失（含 `door_assumed: true`）或 `view_dim_checks` 候选冲突时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 二次核验（自动跳过 `kind == "cover"` 非柜体/花色表页，精确按页框裁切防串页，并自动将白底纯白/近白 TrueColor 实体反色为清晰深色）；若有改判，在 `report.json` 中写入 `overrides[]` 留痕（注意与局部口径覆盖 `policy_overrides[]` 严格分轨）。
 3. **自动校验**：`workflow/report.py` 出报告前会自动运行 `tools/validate_report.py` 校验 `report.json`（含 `overrides[]` 与 `policy_overrides[]` 漏报交叉检查，如需跳过可传 `--skip-validate`）。

@@ -1,5 +1,5 @@
 {
-  "$comment": "局部口径覆盖示例模板（文件名以 _ 开头，tools/overrides.py 默认忽略）。复制为非 _ 开头 .json 后请仅保留经审批通过的 scope 与 rules；严禁覆盖三条铁律（原图区/作废页）、R1-R4、R15 及评分权重与一票否决闸门。",
+  "$comment": "局部口径覆盖示例模板（文件名以 _ 开头，tools/overrides.py 默认忽略）。复制为非 _ 开头 .json 后请仅保留经审批通过的 scope 与 rules；严禁覆盖三条铁律（原图区/作废页）、R1-R4、R15 及评分权重与一票否决闸门（已停用的 R14/E1 勿写入新配置）。",
   "schema": "dwg-audit/override/1",
   "id": "OVR-2026-EXAMPLE",
   "title": "示例楼盘A 局部口径特批放宽模板",
@@ -12,10 +12,6 @@
   "rules": {
     "R9": {
       "allow_frame_blocks": ["示例历史图框-旧版"]
-    },
-    "R14": {
-      "min_template_version": "2026.08.17",
-      "allow_missing_version_marker": true
     },
     "R13": {
       "extra_order_patterns": [
@@ -42,11 +38,8 @@
     "R10": {
       "extra_allowed_dim_layers": ["EX_DIM_LEGACY"]
     },
-    "E1": {
-      "min_text_height": 50
-    },
     "notes_for_reviewer": [
-      "本文件为字段齐全的配置模板，实际登记请删除未获批的规则项，只保留审批单明确同意的放宽范围。"
+      "本文件为有效白名单配置模板，实际登记请删除未获批的规则项，只保留审批单明确同意的放宽范围。"
     ]
   },
   "reason": "示例楼盘A 合同约定沿用历史图框与特批五金清单，经工艺审批在有效期内局部放宽",

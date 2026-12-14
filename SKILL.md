@@ -2,19 +2,19 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.4.0
+version: 2.4.1
 updated: 2026-12-14
 author: 薛健
 category: office
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
-description: "审核深化设计 DWG 图纸是否符合《深化图纸输出标准》，输出单文件 HTML 验收报告（评分、红线命中、逐页矢量预览、OLE 嵌入对象回贴、问题点精准框标注、修改意见）。当用户说「审核/验收/检查这张图纸」「这份深化图合不合规/能不能下单」「跑一遍深化图纸输出标准」，或提供 .dwg/.dxf 深化图纸路径时使用。覆盖图框分页、视图完整性（按图纸名称分柜、跨图框合并；门图≡立面图，带柜门须结构图+剖面图，橱柜不要求结构图）、字号、图层、信息栏缺项、订单编号格式（ZD-/BJ-）、联系方式与栏位归属、五金名称与产品库一致性；DWG 转 DXF 双引擎（cadcraft + ODA）内置，天正/浩辰图自动走 ODA。判定范围严格限定在图框内，打叉作废区域不复核、报告末尾单列。不触发：非 DWG/DXF 的图纸格式、纯绘图改图、仅要图纸转图片、与该标准无关的通用 CAD 问答。"
+description: "审核深化设计 DWG 图纸是否符合《深化图纸输出标准》，输出单文件 HTML 验收报告（评分、红线命中、逐页矢量预览、OLE 嵌入对象回贴、问题点精准框标注、修改意见）。当用户说「审核/验收/检查这张图纸」「这份深化图合不合规/能不能下单」「跑一遍深化图纸输出标准」，或提供 .dwg/.dxf 深化图纸路径时使用。覆盖图框分页、标准图框块名（泛微图框-2026新）、视图完整性（按图纸名称分柜、跨图框合并；门图≡立面图，带柜门须结构图+剖面图，橱柜不要求结构图，非柜体/花色表豁免）、图层、右侧信息栏缺项、订单编号格式（ZD-/BJ-）、联系方式与栏位归属、五金厂家/名称与产品库一致性；DWG 转 DXF 双引擎（cadcraft + ODA）内置，天正/浩辰图自动走 ODA。判定范围严格限定在图框内，打叉作废区域不复核、报告末尾单列。不触发：非 DWG/DXF 的图纸格式、纯绘图改图、仅要图纸转图片、与该标准无关的通用 CAD 问答。"
 description_zh: "审核深化设计 DWG 图纸是否符合《深化图纸输出标准》，产出单文件 HTML 验收报告（评分、红线命中、逐页矢量预览、OLE 回贴、问题框标注、修改意见）。触发：「审核/验收/检查这张图纸」「合不合规/能不能下单」「跑一遍深化图纸输出标准」，或给出 .dwg/.dxf 深化图路径。不触发：其他图纸格式、纯绘图改图、仅要图纸转图片、与该标准无关的 CAD 问答。"
-description_en: "Audits detailed (shop) drawing DWG files against the internal Shop Drawing Output Standard and produces a single-file HTML acceptance report with scores, red-line hits, paginated vector previews, re-embedded OLE objects, issue callout boxes and revision comments. Use when the user asks to audit, check or accept a drawing, asks whether a shop drawing is compliant or ready for production, or supplies a .dwg/.dxf shop drawing path. Covers frame pagination, four-view completeness, font sizes, layers, missing title-block fields, order-number format, contact-field ownership and hardware-name consistency with the product library; DWG-to-DXF conversion ships two engines (cadcraft + ODA). Scope is limited to inside the drawing frame; crossed-out void areas are not re-checked. Do not trigger for non-DWG/DXF formats, pure drafting or editing, image-only conversion, or generic CAD questions."
+description_en: "Audits detailed (shop) drawing DWG files against the internal Shop Drawing Output Standard and produces a single-file HTML acceptance report with scores, red-line hits, paginated vector previews, re-embedded OLE objects, issue callout boxes and revision comments. Use when the user asks to audit, check or accept a drawing, asks whether a shop drawing is compliant or ready for production, or supplies a .dwg/.dxf shop drawing path. Covers frame pagination, standard title-block frame name, view completeness, layers, missing right title-block fields, order-number format, contact-field ownership and hardware-name consistency with the product library; DWG-to-DXF conversion ships two engines (cadcraft + ODA). Scope is limited to inside the drawing frame; crossed-out void areas are not re-checked. Do not trigger for non-DWG/DXF formats, pure drafting or editing, image-only conversion, or generic CAD questions."
 ---
 
 # DWG 深化图纸验收
 
-> 版本 **2.4.0** · 变更见 `CHANGELOG.md`
+> 版本 **2.4.1** · 变更见 `CHANGELOG.md`
 
 把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
 
@@ -101,9 +101,9 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 | 要做的事 | 读这个 |
 |---|---|
 | 跑流程、看产物结构、排查失败 | `workflow/WORKFLOW.md` |
-| 判红线（R1–R10、R13–R16，**R8 已停用**；R9/R14 看 `facts.json.template`） | `standards/redlines.md` |
+| 判红线（12 条生效：R1–R7、R9–R10、R13、R15–R16；**R8、R14 已停用**；R9 看 `facts.json.template`） | `standards/redlines.md` |
 | 查打叉作废区域（不复核） | `voids.json` + `standards/redlines.md`「不复核区域」 |
-| 打六组架构分数（A–E 五组计分共 100 分，35 个有效计分点；F 组仅检验不计分） | `standards/scoring.md` |
+| 打六组架构分数（A–E 五组计分共 100 分，**34 个有效计分点**，E1 已停用；F 组仅检验不计分） | `standards/scoring.md` |
 | 核五金名称与产品库 | `standards/README.md`「五金名称库」+ `standards/hardware-library.json` |
 | 配置/查阅局部口径覆盖（特批放宽） | `standards/README.md`「局部口径覆盖」+ `standards/overrides/_template.json` |
 | 写 report.json（含 `policy_overrides[]` / `overrides[]` 双轨留痕） | `output/report-schema.md` |

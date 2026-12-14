@@ -6,35 +6,29 @@
 
 | 文件 | 内容 | 改它的后果 |
 |---|---|---|
-| `redlines.md` | 红线（R1–R10、R13–R16）及机检映射，R8 已停用 | 改一条 = 改一票否决口径，报告结论可能整体翻转 |
-| `scoring.md` | 六组架构（A25/B35/C15/D20/E5 五组计分 + F 组仅检验不计分）、35 个有效计分点（原 37 条含 A3 停用与 F1 不计分）、达成度五档 | 改权重 = 历史分数不可比，需同步 `CHANGELOG.md` |
+| `redlines.md` | 红线（12 条生效：R1–R7、R9–R10、R13、R15–R16；**R8、R14 已停用**）及机检映射 | 改一条 = 改一票否决口径，报告结论可能整体翻转 |
+| `scoring.md` | 六组架构（A25/B35/C15/D20/E5 五组计分 + F 组仅检验不计分）、**34 个有效计分点**（原 37 条含 A3/E1 停用与 F1 不计分）、达成度五档 | 改权重 = 历史分数不可比，需同步 `CHANGELOG.md` |
 | `hardware-library.json` | 11 类 352 项五金（品牌 / 产品名 / 别名 / policy） | 由脚本编译，**不要手工编辑** |
 | `overrides/` | **已上线**：按客户/项目/订单的局部口径覆盖（`*.json`，示例模板见 `_template.json`） | 仅放宽经审批的白名单条目，必须带到期日且报告强制留痕 |
 
 ## 判定与机检的分工
 
-红线 13 条生效（R8 已停用），机检能直接给结论的 **8 条**（R2、R4、R6、R9、R13、R14、R15、R16），
+红线 **12 条生效**（R8、R14 已停用），机检能直接给结论的 **7 条**（R2、R4、R6、R9、R13、R15、R16），
 其余靠 `facts.json` 的证据 + 你的判断。`redlines.md` 每条都标了「机检：可 / 部分 / 需人工」，
 别把「部分」当「可」用。
 
-判定前先定范围：**只判图框内（`page >= 1`）**。客户原图区（`page == 0`）不判、不扣分，没有例外。
+判定前先定范围：**只判图框内（`page >= 1`）**，且图框信息**只审右侧信息栏**（底部固定栏、底部工艺备注与左侧边框不审）。客户原图区（`page == 0`）不判、不扣分，没有例外。
 打叉作废的区域见 `voids.json`，那是另一套口径（按叉号划定不复核范围），不是原图区。
 
-## 模板与图框（R9 / R14 的机检依据）
+## 模板与图框（R9 唯一图框口径，R14 已停用）
 
-`facts.json.template` 是这两个红线的唯一依据，2026-12-12 依《泛微-制图模板》实测定标：
+`facts.json.template` 是 R9 的机检依据（v2.4.1 起仅核对图框块名，**R14 模板日期检查已正式停用**）：
 
 | 字段 | 含义 |
 |---|---|
-| `frame_blocks` | 图内所有含「图框」字样的块名（实测新图框 `泛微图框-2026新`、旧图框 `图框-泛微-赵诚1`） |
+| `frame_blocks` | 图内所有含「图框」字样的块名（标准新图框 `泛微图框-2026新`、旧图框如 `图框-泛微-赵诚1`） |
 | `frame_state` | `new` / `allowed` / `old` / `none` → **R9：`new`（标准）或 `allowed`（局部覆盖特批放行）通过；`old` / `none` 命中**（`none` 永不可放行） |
-| `version_markers` | 块内 `泛微-制图模板 YYYY.MM.DD更新` 提取出的全部版本号 |
-| `version` / `required_version` | 取到的最新版本 / 当前要求（**2026.11.24**，可被 `R14.min_template_version` 局部放宽并保留 `raw_required_version`） |
-| `verdict` | `ok` / `模板版本过旧` / `未带版本标记` / `旧图框` / `无图框块` → **R14 看这里**（特批放行时为 `ok`，并附 `overridden: true`、`override_ids`、`raw_*` 双轨原值） |
-
-旧图框没有版本标记，所以先判 R9、再判 R14；顺序反了会把所有旧图框都报成「模板版本过旧」。
-
-改模板版本号只改一处：`tools/audit.py` 的 `REQUIRED_TPL_VERSION`，同时更新本文件与 `redlines.md` 的 R14 条文、`CHANGELOG.md` 记一条口径变更。
+| `verdict` | 历史兼容字段（R14 已停用，**严禁再据此判 R14 或写入 `redlines[]`/`issues[]`**） |
 
 ## 五金名称库
 
@@ -57,7 +51,7 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
 |---|---|---|
 | `match` | 品牌/产品名命中（`match_by` = `brand` / `product` / `partial` / **`override`**） | 通过；`match_by: "override"` 属特批白名单放行，须将对应 `override_id` 写入 `policy_overrides[]` |
 | `spec_only` | 只写了规格（155°、全拉450），没有可核对的名称 | 不判不一致，转人工 |
-| `external` | 客户自备/甲供（「碗篮1个：客户自备」） | 不参与核对，不判 |
+| `external` | 客户自备/甲供（「碗篮1个：客户自备」） | 直接放行，不参与核对、无任何提示 |
 | `hint` | 名称在库中无对应，但类别标了 `policy: "hint"` | **只提示，不判红**（拉手 / 衣通 / 挂衣钩） |
 | `mismatch` | 名称在库中无对应；`cross_brand` 表示写了别类才供的品牌 | 命中 R16 |
 
@@ -99,7 +93,7 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
 | `cabinet_keywords` | `+10` | 子串匹配非作废图框页图纸名称；对 R6 在 `page_analysis.py` 内按柜级精准生效 |
 
 - **铁律隔离**：匹配上下文严格只读 `page >= 1` 且非作废页的 `title_block` / `order_no` / 图纸名称与原始文件名，**严禁读取 `page == 0` 原图区或作废页**。
-- **优先级与合并**：命中规则按 `特异性权重降序 > priority 降序 > effective_from 降序 > id 字典序升序` 排序。集合类规则取并集并各自保留来源 `override_id`；标量类（`R14.min_template_version`、`R14.allow_missing_version_marker`、`R6.section_substitutes_side`、`E1.min_text_height`）高优胜出、低优记 `shadowed_by`。
+- **优先级与合并**：命中规则按 `特异性权重降序 > priority 降序 > effective_from 降序 > id 字典序升序` 排序。集合类规则取并集并各自保留来源 `override_id`；标量类（当前仅 `R6.section_substitutes_side`）高优胜出、低优记 `shadowed_by`。
 
 ### 3. 不可突破黑名单 vs 允许白名单
 
@@ -107,15 +101,14 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
   1. 三条铁律范围边界（原图区 `page == 0`、打叉作废页）；
   2. 红线 `R1`、`R2`、`R3`、`R4`、`R15`；
   3. 评分权重、及格线与一票否决闸门（及各白名单规则内的 `disable`/`skip`/`allow_none`/`allow_empty` 等越权子键）。
-- **允许白名单（仅以下 8 项键）**：
+- **允许白名单（收口为 5 类 + 软指引）**：
   - `R9`：`allow_frame_blocks`（允许的旧图框块名列表；`frame_state == "none"` 永不可放行）；
-  - `R14`：`min_template_version`（`YYYY.MM.DD`）、`allow_missing_version_marker`（`bool`；设为 `true` 时**必须同文件成对配置非空 `R9.allow_frame_blocks`**）；
   - `R13`：`extra_order_patterns`（`[{regex, label}]`，正则长度 ≤120，禁止匹配空串/纯空白及 ReDoS 风险模式）；
   - `R16`：`extra_brands`、`extra_products`（按五金类别映射）、`hint_categories`（临时降级为提示的类别）；
   - `R6`：`exempt_views`（仅限 `结构图`/`剖面图`/`侧视图` 子集，**严禁免除俯视图/立面图**，且 `scope` 须至少含 `cabinet_keywords`/`order_no`/`project` 之一）、`force_no_door_keywords`、`section_substitutes_side`（`bool`）；
   - `R10`：`extra_allowed_dim_layers`（额外放行的图框内标注图层列表）；
-  - `E1`：`min_text_height`（数值，须在闭区间 `[40, 60]` 内）；
   - `notes_for_reviewer`（字符串列表，供审图复核参考）。
+- **已停用规则平滑兼容（`R14` / `E1`，v2.4.1）**：既有 JSON 配置中若仍残留已停用的 `R14` 或 `E1`，引擎**不会判整文件 `invalid`**，而是自动忽略并输出 warning 级诊断——若同文件仍有其他有效白名单规则，则输出 `status: "deprecated_rule"` 且其余有效规则照常生效；若文件仅包含已停用规则，则输出 `status: "deprecated_only"`（不生效、不报错、不阻断）。原 `r14_requires_r9` 强约束已一并取消。
 
 ### 4. 双轨留痕要求
 

@@ -1,5 +1,19 @@
 # 版本记录
 
+## 2.4.1 — 2026-12-14
+
+审图口径精简收口与一线实图痛点修复（有效红线 13 → 12 条，有效计分点 35 → 34 项，回归测试 **334 → 377 项**）：
+
+- **口径变更 · E1 字高审核正式停用 & E 组权重重分配**（`tools/audit.py`、`tools/page_analysis.py`、`tools/validate_report.py`、`standards/scoring.md`、`standards/redlines.md`、`output/report-schema.md`）：取消标注/正文/表头字高 <60 审核，停用逐页小字告警；E 组 5 分重分配为 3 个整数权重有效项（**E2=1 / E3=2 / E4=2**），全表有效计分点调整为 **34 项**；`validate_report.py` 拦截误写入 `issues[]` 或 `scores[E].items` 的 `E1`。
+- **口径变更 · R14 模板日期检查正式停用，图框收口为 R9 唯一口径**（`tools/audit.py`、`tools/validate_report.py`、`standards/redlines.md`、`standards/README.md`）：图框仅核对块名是否为 `泛微图框-2026新`（`frame_state`：`new`/`allowed` 通过、`old`/`none` 命中 R9）；动态 Filename FIELD 模板日期不再检查，R14 与 R8 同级禁止写入 `redlines[]` / `issues[]`（有效红线 12 条，可机检 7 条）。
+- **口径变更 · `standards/overrides/` 白名单收口与平滑兼容**（`tools/overrides.py`、`standards/overrides/_template.json`、`standards/README.md`）：有效可覆盖白名单收口为 5 类 + 软指引（`R9`、`R13`、`R16`、`R6`、`R10` + `notes_for_reviewer`）；既有配置中保留已停用 `R14`/`E1` 时不报错阻断，平滑忽略并输出 `deprecated_rule` / `deprecated_only` warning，取消原 `r14_requires_r9` 强约束；`_template.json` 移除已停用项。
+- **口径变更 · 图框右侧信息栏唯一审核区（几何 + 黑名单双重隔离）**（`tools/audit.py`、`tools/page_analysis.py`、`standards/redlines.md`）：明确图框只审核右侧信息栏（7 项右侧固定栏 + 右侧设计信息正文）；底部固定栏名行、底部工艺备注与左侧边框一律不审核、不采集、不污染 `door_evidence`。
+- **口径变更 · 五金只核厂家/名称，取消缺规格提示**（`tools/audit.py`、`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：`no_spec` 固定为空、`spec_tip` 置空，不再生成缺规格提示或人工复核五金规格项；客户自购（`external`）直接放行无提示。
+- **口径变更 · 非柜体/花色表 A/B 两类完整词表与 R6+A2 双重豁免**（`tools/page_analysis.py`、`tools/visual_verify.py`、`standards/redlines.md`、`standards/scoring.md`）：扩展 `COVER_NAMES`（前缀/全名）与 `COVER_SUFFIXES`（花色表/材料表/五金表/汇总表/明细表/清单等结尾）两路词表，命中归为 `kind == "cover"`、豁免 R6 五项视图与 A2 留白过多，在 `view-integrity.md` 单列豁免节且 `visual_verify --auto` 自动跳过；同步修复纯文字 `title_block` 路径保留非柜体名称。
+- **缺陷修复 · 视觉复核防串页裁切与白底近白实体反色**（`tools/visual_verify.py`）：导出整页与右侧信息栏 PNG 时严格按页框边界精确裁切防止跨页串图，并将白底纯白/近白 TrueColor 实体自动反色为深色，确保图纸文字清晰可读。
+- **缺陷修复 · `check_env.py` `urls=None` 兼容修复**（`tools/check_env.py`）：修复 `vendor/vendor.json` 中 `urls` 为 `None` 或空值时误判 `autofetch_ready=True` 的边界问题。
+- **回归与文档同步**（`tests/test_regression.py` 及全套 `standards/`/`output/`/`workflow/`/`docs/`/`SKILL.md`）：回归断言由 334 项扩充至 **377 项**（+43 项），同步全套规范与一线指南并统一升版至 `2.4.1`。
+
 ## 2.4.0 — 2026-12-14
 
 Phase 2 里程碑升级：上线 `standards/overrides/` 局部口径覆盖全链路、一线文档与运行前环境体检，同步修复 lite 包打包遗漏：
