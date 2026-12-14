@@ -381,8 +381,9 @@ R.setdefault("issues", [])
 R.setdefault("manual", [])
 # ---- 已停用判据的兼容处理 ----
 # R8（客户原图是否保留并画叉）无法可靠识别原图区，2026-11-20 停用；
+# R14（模板版本标记）已于 v2.4.1 停用；
 # A3 是同一件事的评分项，一并停用，5 分按新权重还给 A1/A2/A4。
-RETIRED_REDLINES = {"R8"}
+RETIRED_REDLINES = {"R8", "R14"}
 NEW_A_MAX = {"A1": 10, "A2": 8, "A4": 7}
 
 
@@ -799,10 +800,7 @@ for p in P:
         warns.append(f'<i class="w-bad">含手机号 {e(",".join(p["phones"]))}</i>')
     if p.get("phones_allowed"):
         warns.append(f'<i class="w-ok">制图栏署名 {e(",".join(p["phones_allowed"]))}（放行）</i>')
-    # 字高 badge 与问题卡的 E1 条目重复，有问题卡时跳过
-    if p.get("small_count") and not has_cards:
-        hs = "/".join(str(int(h)) for h in p.get("small_heights", []))
-        warns.append(f'<i class="w-bad">字高&lt;60 × {p["small_count"]}（字高 {hs}）</i>')
+    # v2.4.1：E1 字高审核已停用，不再渲染逐页小字告警 badge
     # 页注交给 render_marked 去重：被问题卡覆盖的不再单独渲染
     if not has_cards:
         for note in page_notes.get(str(p["idx"]), []):
@@ -1496,7 +1494,7 @@ HTML = f"""<!DOCTYPE html>
     {EXPIRED_OVERRIDE_BLOCK}
 <div class="foot">
  机检链路：DWG → {ENGINE} → DXF → ezdxf 解析 → 逐页矢量 SVG（单文件模式每页只内联 1 份底图，主题与标注按层切换）。<br>
- 置信度高的判定：文字/字高/图层/标注数量/联系方式与栏位归属/图框识别。置信度中：信息栏字段配对、视图齐全性。<br>
+ 置信度高的判定：文字/图层/标注数量/联系方式与栏位归属/图框识别。置信度中：信息栏字段配对、视图齐全性。<br>
  判定依据：{e(R["meta"]["source"])} · 生成时间 {e(R["meta"]["date"])}
 </div>
 </div>

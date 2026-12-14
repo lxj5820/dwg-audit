@@ -56,8 +56,40 @@ NO_DOOR_KWS = ("台面", "护墙板", "墙板", "见光板", "收口", "踢脚",
 # 出现这些写法即认定该柜「有柜门」
 DOOR_EVIDENCE = ("门图", "门板图", "门型图", "立面门型图", "柜门", "移门", "推拉门",
                  "平开门", "上翻门", "门扇", "开门")
-# 非柜页：封面/目录/说明等，不参与视图完整性判定
-COVER_NAMES = ("封面", "图纸目录", "目录", "索引", "设计说明", "说明", "报价", "报价单", "物料清单")
+# 非柜页（v2.4.1）：A/B 两路完整词表，命中归为 kind="cover"、judgeable=False（免 R6 视图检查与 A2 留白）
+# A 类：规范化去空白后前缀/全名匹配
+COVER_NAMES = (
+    "封面", "图纸目录", "目录", "索引", "总说明", "设计说明", "施工说明", "工艺说明", "说明",
+    "图例", "报价", "报价单", "预算", "预算表", "效果图", "渲染图",
+    "平面布置", "平面布局", "户型图", "原始结构图", "原始平面图",
+    "水电点位", "水电图", "电位图", "灯位图", "开关插座",
+    "复尺图", "现场尺寸", "拆改图",
+)
+# B 类：规范化去空白后以该词结尾
+COVER_SUFFIXES = (
+    "花色表", "颜色表", "色卡", "材质表", "材料表", "板材表", "五金表", "门型表",
+    "拉手表", "灯带表", "电器表", "台面表", "玻璃表", "汇总表", "明细表", "统计表",
+    "配置表", "参数表", "工艺表", "对照表", "清单", "花色说明", "材质说明", "五金说明",
+)
+
+# 底部固定模板栏名黑名单与右侧信息栏锚点（与 audit.py 保持一致，供 door_evidence 等严格隔离非审核区）
+BOTTOM_FIXED_LABELS = {
+    "图纸名称+地址",
+    "三视图尺寸",
+    "柜体颜色",
+    "柜门颜色",
+    "收口/见光板颜色",
+    "柜体/柜门岔色",
+    "柜体/柜门合色",
+}
+RIGHT_PANEL_ANCHORS = {
+    "客户姓名", "安装地址", "图纸名称", "订单号", "订单编号",
+    "制图", "审核", "日期",
+}
+
+
+def _norm_label(s):
+    return re.sub(r"[\s:：_\-]+", "", s or "")
 
 # 纯区域/房间名：户型平面布置图页（整户/整区平面，不是某个柜的深化图），不判视图完整性。
 # 实测示例楼盘B图「客餐厅」户型页被当成柜、误报缺视图。含柜类实体词的不算纯区域名。
@@ -86,10 +118,17 @@ def is_room_page(name):
 
 
 def is_cover(name):
+    """非柜体/汇总表/花色表页判定（A/B 两路 + 纯区域户型页），命中则免 R6 与 A2 留白。"""
     n = re.sub(r"\s+", "", name or "")
+    if not n:
+        return False
     if is_room_page(n):
         return True
-    return any(n == k or n.startswith(k) for k in COVER_NAMES)
+    if any(n == k or n.startswith(k) for k in COVER_NAMES):
+        return True
+    if any(n.endswith(s) for s in COVER_SUFFIXES):
+        return True
+    return False
 
 
 def views_of(texts):
@@ -411,25 +450,60 @@ def main():
             uniq = list(dict.fromkeys(raw))
             title = pg.get("title") or " · ".join(uniq[:3]) or "第%d页" % pg["index"]
 
-        # 字高检测跳过图框文字（栏名/栏值/设计信息/页码/日期），统一用 audit.py 打的 is_frame 标记
+        # 图框文字识别（与 audit.py 的 is_frame 标记对齐）
         def is_frame_text(i):
             if "is_frame" in i:
                 return bool(i["is_frame"])
             src = i.get("src") or ""
             return "图框" in src or "图框" in (i.get("layer") or "")
 
-        small_min_h = float(facts.get("min_text_height") or 60)
-        small = [i for i in inside if 0 < i["h"] < small_min_h
-                 and not i["t"].strip().isdigit() and not is_frame_text(i)]
-        small_body = [i for i in small if i.get("page", 1) >= 1]
-        phones_all = sorted({PHONE.search(t).group() for t in body if PHONE.search(t)})
+        pw, ph = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
+        anchor_xs = [
+            i["x"] for i in inside
+            if _norm_label(i.get("t", "")) in RIGHT_PANEL_ANCHORS
+            and i.get("x", x0) >= x0 + 0.72 * pw
+        ]
+        bottom_right_x = max(x0 + 0.78 * pw, min(anchor_xs) - 0.03 * pw) if anchor_xs else (x0 + 0.78 * pw)
+
+        def is_non_audit_for_door(i):
+            if is_frame_text(i):
+                return True
+            nt = _norm_label(i.get("t", ""))
+            if nt in BOTTOM_FIXED_LABELS or "三合一孔位朝外" in nt:
+                return True
+            ix, iy = i.get("x", 0.0), i.get("y", 0.0)
+            if ix <= x0 + 0.05 * pw:
+                return True
+            if iy <= y0 + 0.08 * ph and ix < bottom_right_x:
+                return True
+            if nt == "五金" and iy <= y0 + 0.08 * ph and ix < x0 + 0.84 * pw:
+                return True
+            return False
+
+        # 过滤左侧边缘动态 Filename FIELD 与底部固定栏名，避免污染视图标题与门类证据
+        def is_left_or_bottom_frame(i):
+            nt = _norm_label(i.get("t", ""))
+            if nt in BOTTOM_FIXED_LABELS or "三合一孔位朝外" in nt:
+                return True
+            ix, iy = i.get("x", 0.0), i.get("y", 0.0)
+            if is_frame_text(i) and ix <= x0 + 0.05 * pw:
+                return True
+            if iy <= y0 + 0.08 * ph and ix < bottom_right_x and is_frame_text(i):
+                return True
+            return False
+
+        scoped_inside = [i for i in inside if not is_left_or_bottom_frame(i)]
+        scoped_body = [i["t"] for i in scoped_inside]
+        door_pool = [i["t"] for i in inside if not is_non_audit_for_door(i)]
+
+        phones_all = sorted({PHONE.search(t).group() for t in scoped_body if PHONE.search(t)})
         allow = allowed_phone.get(pg["index"], set())
         phones = [x for x in phones_all if x not in allow]
         phones_allowed = [x for x in phones_all if x in allow]
-        notes = [re.sub(r"\s+", " ", t)[:60] for t in body
+        notes = [re.sub(r"\s+", " ", t)[:60] for t in scoped_body
                  if any(k in t for k in ("铰链", "灯带", "注：", "台面", "五金"))][:4]
 
-        v = views_of(body)
+        v = views_of(scoped_body)
         # 尊重 SECTION_SUBSTITUTES_SIDE 开关（默认 False：剖面图不再替代侧视图）
         has_side = "侧视图" in v
         has_section = "剖视图" in v
@@ -451,18 +525,22 @@ def main():
             # 它是单元名不是视图标题，收集视图命中时要排除，否则会污染「多种写法」。
             "view_hits": view_hits(
                 [i for i in (items_by_page.get(pg["index"]) or inside)
-                 if (i.get("t") or "").strip() != (page_title.get(pg["index"]) or "").strip()],
+                 if not is_left_or_bottom_frame(i)
+                 and (i.get("t") or "").strip() != (page_title.get(pg["index"]) or "").strip()],
                 (x0, y0, x1, y1)),
-            "door_evidence": sorted({re.sub(r"\s+", "", t) for t in body
+            # v2.4.1：严格排除 is_frame 与底部固定栏名/底部非审核区/左侧边缘，避免把「柜门颜色」「柜体/柜门岔色」当门类证据
+            "door_evidence": sorted({re.sub(r"\s+", "", t) for t in door_pool
                                      if any(k in re.sub(r"\s+", "", t) for k in DOOR_EVIDENCE)})[:6],
             "has_side": has_side,
             "has_section": has_section,
             "side_ok": side_ok,
             "side_source": side_source,
-            "small_count": len(small),
-            "small_body_count": len(small_body),
-            "small_samples": sorted({i["t"].strip() for i in small if i["t"].strip()})[:8],
-            "small_heights": sorted({i["h"] for i in small}),
+            # v2.4.1：E1 字高审核已停用，不再输出逐页小字告警
+            "small_text_deprecated": True,
+            "small_count": 0,
+            "small_body_count": 0,
+            "small_samples": [],
+            "small_heights": [],
             "phones": phones,
             "phones_allowed": phones_allowed,
             "notes": notes,
@@ -734,9 +812,21 @@ def main():
             u["override_ids"] = c["override_ids"]
             u["overridden"] = True
         units.append(u)
+    exempt_covers = [
+        {
+            "no": c["no"],
+            "name": c["name"],
+            "pages": c["pages"],
+            "void_pages": c["void_pages"],
+            "reason": "非柜体/汇总表/花色表页（kind=cover），免 R6 视图检查与 A2 留白判定",
+        }
+        for c in cabinets
+        if c.get("kind") == "cover"
+    ]
     integrity = {
         "rule": "跨页检索汇总，按图纸名称立检查单元；缺任一必需视图即判不完整",
         "units": units,
+        "exempt_cover_pages": exempt_covers,
         "unassigned_pages": unassigned,
         "orphan_views": orphan_views,
     }
@@ -807,6 +897,16 @@ def main():
             for a in u["anomalies"]:
                 md.append("  - [%s] %s（第%s页）" % (a["kind"], a["detail"], a["page"]))
         md.append("")
+    if exempt_covers:
+        md.append("## 已豁免的非柜体/汇总表页")
+        md.append("")
+        md.append("> 以下页面命中非柜体/汇总表/花色表词表（`kind = \"cover\"`，`judgeable = false`），免 R6 视图完整性检查与 A2 留白判定。")
+        md.append("")
+        for ec in exempt_covers:
+            pg_str = "、".join("第%d页" % p for p in ec["pages"])
+            void_note = ("（其中作废页 %s）" % "、".join("第%d页" % p for p in ec["void_pages"])) if ec["void_pages"] else ""
+            md.append("- 单元 %d · %s（%s%s）" % (ec["no"], ec["name"], pg_str, void_note))
+        md.append("")
     if unassigned:
         md.append("## 未归属页（信息栏无图纸名称，不参与判定）")
         md.append("")
@@ -825,7 +925,7 @@ def main():
     print("=== 视图完整性检查（按图纸名称跨页合并）===")
     for c in cabinets:
         if not c["judgeable"]:
-            print("  单元%d %-16s %s → 不判（封面/未归属）" % (c["no"], c["name"][:14], c["pages"]))
+            print("  单元%d %-16s %s → 已豁免（非柜体/汇总表或作废）" % (c["no"], c["name"][:14], c["pages"]))
             continue
         print("  单元%d %s" % (c["no"], c["name"]))
         print("     页：%s%s" % ("、".join("第%d页" % x for x in c["pages"]),

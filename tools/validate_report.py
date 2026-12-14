@@ -23,15 +23,22 @@ import sys
 
 VALID_REDLINE_IDS = {
     "R1", "R2", "R3", "R4", "R5", "R6", "R7",
-    "R9", "R10", "R13", "R14", "R15", "R16",
+    "R9", "R10", "R13", "R15", "R16",
 }
 DEPRECATED_REDLINE_IDS = {
     "R8": "R8 已停用，禁止写入 redlines[] 或 issues[]",
-    "R11": "原 R11（字号）已降级为打分项 E1，不得写入 redlines[]",
+    "R11": "原 R11（字号）已停用（E1 字高审核已于 v2.4.1 取消），不得写入 redlines[]",
     "R12": "原 R12（ctb）已降级为打分项 E2，不得写入 redlines[]",
+    "R14": "R14（模板版本标记）已于 v2.4.1 停用，禁止写入 redlines[] 或 issues[]",
+}
+DEPRECATED_ISSUE_CLAUSES = {
+    "R8": "R8 已停用，禁止写入 issues[]",
+    "R14": "R14（模板版本标记）已于 v2.4.1 停用，禁止写入 issues[]",
+    "E1": "E1（字高审核）已于 v2.4.1 取消，禁止作为扣分条款写入 issues[]",
 }
 VALID_SEVS = {"致命", "严重", "一般", "提示"}
 EXPECTED_GROUP_MAX = {"A": 25, "B": 35, "C": 15, "D": 20, "E": 5}
+EXPECTED_E_SUBITEM_MAX = {"E2": 1.0, "E3": 2.0, "E4": 2.0}
 
 
 def _extract_pages(text):
@@ -127,7 +134,6 @@ def _check_issue_position(idx, it, pages, outdir, errors, warnings):
         facts = json.load(open(fp, encoding="utf-8"))
         loc = am.Locator(facts, am.load_page_boxes(outdir))
         ck = am.clause_key(it.get("clause"))
-        max_h = 60 if ck == "E1" else None
         cands = []
         a = str(it.get("anchor") or "").strip()
         if a:
@@ -137,7 +143,7 @@ def _check_issue_position(idx, it, pages, outdir, errors, warnings):
                 cands.append(("引号值", c))
         for kind, c in cands:
             for p in sorted(pages):
-                hits = loc.hits(p, c, exact=bool(it.get("exact")), max_h=max_h)
+                hits = loc.hits(p, c, exact=bool(it.get("exact")), max_h=None)
                 if not hits:
                     if am.norm(c) in am.TEMPLATE_LABELS:
                         warnings.append(f"issues[{idx}] {kind}「{c}」是图框栏名，不会被画框；请改为具体值或给出 bbox")
@@ -148,14 +154,6 @@ def _check_issue_position(idx, it, pages, outdir, errors, warnings):
                 elif len(hits) > 1:
                     warnings.append(f"issues[{idx}] {kind}「{c}」在第{p}页命中 {len(hits)} 处，"
                                     f"建议在 issue 里直接给 bbox（或 marks[].xy）确保框准")
-        if not cands and ck == "E1":
-            for p in sorted(pages):
-                n = len(am.small_texts(loc, p))
-                if n > am.MAX_PER_PAGE:
-                    warnings.append(f"issues[{idx}] 第{p}页有 {n} 处小字，超过 {am.MAX_PER_PAGE} 处不画框；"
-                                    f"请在 problem 里用「」引用要指出的文字")
-                elif n == 0:
-                    warnings.append(f"issues[{idx}] 第{p}页正文没有字高 <60 的文字，该条不画框")
         if not cands and am.CLAUSE_FIELDS.get(ck):
             for p in sorted(pages):
                 if not loc.slot_boxes(p, am.CLAUSE_FIELDS[ck], 28):
@@ -346,6 +344,21 @@ def validate(outdir, report_path=None, strict=False):
 
             items = grp.get("items")
             if isinstance(items, list) and items:
+                if prefix == "E":
+                    for sub_idx, sub_it in enumerate(items):
+                        if not isinstance(sub_it, dict):
+                            continue
+                        sub_id = str(sub_it.get("id", "")).strip().upper()
+                        if sub_id == "E1":
+                            errors.append(
+                                f"scores[{idx}].items[{sub_idx}] ({gname}) 含已停用子项 E1（字高审核已于 v2.4.1 取消，E 组仅保留 E2=1/E3=2/E4=2）"
+                            )
+                        elif sub_id in EXPECTED_E_SUBITEM_MAX:
+                            sub_max = sub_it.get("max")
+                            if isinstance(sub_max, (int, float)) and abs(float(sub_max) - EXPECTED_E_SUBITEM_MAX[sub_id]) > 0.05:
+                                errors.append(
+                                    f"scores[{idx}].items[{sub_idx}] ({sub_id}) max={sub_max} 与 v2.4.1 权重 {EXPECTED_E_SUBITEM_MAX[sub_id]:g} 不符"
+                                )
                 item_get = sum(float(it.get("get", 0)) for it in items if isinstance(it, dict))
                 item_max = sum(float(it.get("max", 0)) for it in items if isinstance(it, dict))
                 if abs(item_get - gget) > 0.15:
@@ -402,8 +415,9 @@ def validate(outdir, report_path=None, strict=False):
             if sev not in VALID_SEVS:
                 errors.append(f"issues[{idx}] sev={sev!r} 非法，允许值: {sorted(VALID_SEVS)}")
             clause = str(it.get("clause", ""))
-            if re.search(r"\bR8\b", clause, re.IGNORECASE):
-                errors.append(f"issues[{idx}] clause 引用了已停用的 R8: {clause!r}")
+            for dep_id, dep_msg in DEPRECATED_ISSUE_CLAUSES.items():
+                if re.search(r"(?<![A-Za-z0-9])" + re.escape(dep_id) + r"(?![0-9])", clause, re.IGNORECASE):
+                    errors.append(f"issues[{idx}] clause 引用了已停用的 {dep_id}（{dep_msg}）: {clause!r}")
             where = str(it.get("where", ""))
             w_pages = _extract_pages(where)
             if isinstance(it.get("pages"), list):

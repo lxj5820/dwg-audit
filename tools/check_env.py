@@ -133,9 +133,8 @@ def _check_cadcraft(root):
                         if "cadcraft" in epath:
                             manifest_has_cadcraft = True
                             urls = entry.get("urls")
-                            if urls is None or (
-                                isinstance(urls, list)
-                                and any(str(u).strip() for u in urls)
+                            if isinstance(urls, list) and any(
+                                isinstance(u, str) and u.strip() for u in urls
                             ):
                                 autofetch_ready = True
                             break

@@ -89,14 +89,34 @@ def _get_page_bboxes(outdir):
 
 
 def _detect_suspect_pages(outdir, page_bboxes):
-    """根据 facts_summary / cabinets / voids 自动筛选需要视觉复核的非作废页。"""
+    """根据 facts_summary / cabinets / pages_analysis / voids 自动筛选需要视觉复核的非作废、非豁免页。"""
     fs = _load_json(os.path.join(outdir, "facts_summary.json"), {})
     cabs = _load_json(os.path.join(outdir, "cabinets.json"), {}).get("cabinets", [])
+    pa_pages = _load_json(os.path.join(outdir, "pages_analysis.json"), [])
     voids_p = _load_json(os.path.join(outdir, "voids.json"), {}).get("pages", {})
 
     void_set = {int(k) for k, v in voids_p.items()
                 if isinstance(v, dict) and v.get("void") is True and str(k).isdigit()}
-    review_pages = [p for p in sorted(page_bboxes.keys()) if p not in void_set]
+    # v2.4.1：跳过 kind == "cover" / judgeable == false 的非柜体/汇总表/花色表豁免页
+    exempt_pages = set()
+    for cab in cabs:
+        if not isinstance(cab, dict):
+            continue
+        if cab.get("kind") == "cover" or cab.get("judgeable") is False:
+            for x in (cab.get("pages") or []):
+                if isinstance(x, int) or str(x).isdigit():
+                    exempt_pages.add(int(x))
+    if isinstance(pa_pages, list):
+        for pitem in pa_pages:
+            if isinstance(pitem, dict) and pitem.get("cabinet_kind") == "cover":
+                idx = pitem.get("idx")
+                if isinstance(idx, int) or str(idx).isdigit():
+                    exempt_pages.add(int(idx))
+
+    review_pages = [
+        p for p in sorted(page_bboxes.keys())
+        if p not in void_set and p not in exempt_pages
+    ]
 
     reasons = {p: [] for p in review_pages}
     crops = {p: {"full"} for p in review_pages}
@@ -126,6 +146,8 @@ def _detect_suspect_pages(outdir, page_bboxes):
     for cab in cabs:
         if not isinstance(cab, dict):
             continue
+        if cab.get("kind") == "cover" or cab.get("judgeable") is False:
+            continue
         c_pages = [int(x) for x in (cab.get("pages") or []) if int(x) in reasons]
         if not c_pages:
             continue
@@ -150,8 +172,81 @@ def _detect_suspect_pages(outdir, page_bboxes):
     return {p: {"reasons": rs, "crops": sorted(crops[p])} for p, rs in reasons.items() if rs}
 
 
+def _invert_light_color(color, lum_threshold=0.85, dark_hex="#1a1a1a"):
+    """白底 PNG 渲染反色：拦截 TrueColor 纯白或近白色（相对亮度 > 0.85），转为深色保证可读。"""
+    if not isinstance(color, str) or not color.startswith("#"):
+        return color
+    h = color[1:]
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) not in (6, 8):
+        return color
+    try:
+        r = int(h[0:2], 16) / 255.0
+        g = int(h[2:4], 16) / 255.0
+        b = int(h[4:6], 16) / 255.0
+    except ValueError:
+        return color
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lum > lum_threshold:
+        alpha = h[6:8] if len(h) == 8 else ""
+        return dark_hex + alpha
+    return color
+
+
+def _make_high_contrast_backend(base_cls, doc):
+    """构造白底反色版 MatplotlibBackend：关闭 adjust_figure 并对近白实体/文字自动反色。"""
+    entitydb = getattr(doc, "entitydb", None)
+
+    class _HighContrastMatplotlibBackend(base_cls):
+        def __init__(self, ax):
+            super().__init__(ax, adjust_figure=False)
+
+        @staticmethod
+        def _fix_props(properties):
+            new_color = _invert_light_color(getattr(properties, "color", ""))
+            if new_color != getattr(properties, "color", ""):
+                return properties._replace(color=new_color)
+            return properties
+
+        @staticmethod
+        def _is_wipeout(properties):
+            if entitydb is None:
+                return False
+            handle = getattr(properties, "handle", "")
+            if not handle:
+                return False
+            try:
+                ent = entitydb.get(handle)
+                return ent is not None and ent.dxftype() == "WIPEOUT"
+            except Exception:
+                return False
+
+        def draw_point(self, pos, properties):
+            return super().draw_point(pos, self._fix_props(properties))
+
+        def draw_line(self, start, end, properties):
+            return super().draw_line(start, end, self._fix_props(properties))
+
+        def draw_solid_lines(self, lines, properties):
+            return super().draw_solid_lines(lines, self._fix_props(properties))
+
+        def draw_path(self, path, properties):
+            return super().draw_path(path, self._fix_props(properties))
+
+        def draw_filled_paths(self, paths, properties):
+            return super().draw_filled_paths(paths, self._fix_props(properties))
+
+        def draw_filled_polygon(self, points, properties):
+            if self._is_wipeout(properties):
+                return super().draw_filled_polygon(points, properties)
+            return super().draw_filled_polygon(points, self._fix_props(properties))
+
+    return _HighContrastMatplotlibBackend
+
+
 def _render_bbox_png(doc, bbox, out_png, dpi=200):
-    """使用 ezdxf + matplotlib 将指定 DXF 世界坐标 bbox 渲染为高对比度白底 PNG。"""
+    """使用 ezdxf + matplotlib 将指定 DXF 世界坐标 bbox 精确裁切并渲染为高对比度白底 PNG。"""
     plt, MatplotlibBackend = _require_matplotlib()
 
     x0, y0, x1, y1 = bbox
@@ -160,13 +255,18 @@ def _render_bbox_png(doc, bbox, out_png, dpi=200):
     pad_x = w * 0.02
     pad_y = h * 0.02
 
-    # 按长宽比计算画布尺寸（英寸），限制最大边避免内存暴涨
-    aspect = w / h
+    xlim = (x0 - pad_x, x1 + pad_x)
+    ylim = (y0 - pad_y, y1 + pad_y)
+    pw = max(xlim[1] - xlim[0], 1.0)
+    ph = max(ylim[1] - ylim[0], 1.0)
+
+    # 按含 padding 的准确宽高比计算画布尺寸（英寸），避免触发 Ignoring fixed y limits 导致跨页串图
+    aspect = pw / ph
     max_in = 12.0
     if aspect >= 1.0:
-        fig_w, fig_h = max_in, max(2.5, max_in / aspect)
+        fig_w, fig_h = max_in, max(1.5, max_in / aspect)
     else:
-        fig_h, fig_w = max_in, max(2.5, max_in * aspect)
+        fig_h, fig_w = max_in, max(1.5, max_in * aspect)
 
     fig = plt.figure(figsize=(fig_w, fig_h), dpi=dpi, facecolor="#ffffff")
     ax = fig.add_axes([0, 0, 1, 1], facecolor="#ffffff")
@@ -175,11 +275,13 @@ def _render_bbox_png(doc, bbox, out_png, dpi=200):
         background_policy=BackgroundPolicy.WHITE,
         color_policy=ColorPolicy.COLOR,
     )
-    backend = MatplotlibBackend(ax)
+    backend_cls = _make_high_contrast_backend(MatplotlibBackend, doc)
+    backend = backend_cls(ax)
     Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace(), finalize=True)
-    ax.set_xlim(x0 - pad_x, x1 + pad_x)
-    ax.set_ylim(y0 - pad_y, y1 + pad_y)
-    ax.set_aspect("equal")
+    ax.set_autoscale_on(False)
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
     ax.axis("off")
 
     os.makedirs(os.path.dirname(out_png), exist_ok=True)
@@ -188,14 +290,14 @@ def _render_bbox_png(doc, bbox, out_png, dpi=200):
 
 
 def _crop_bbox(bbox, mode):
-    """将页面 bbox 按预设区域裁剪：full / title_block（泛微图框右侧或底部信息栏）。"""
+    """将页面 bbox 按预设区域裁剪：full / title_block（泛微图框右侧竖排信息栏）。"""
     x0, y0, x1, y1 = bbox
     w, h = x1 - x0, y1 - y0
     if mode == "full":
         return bbox
     if mode == "title_block":
-        # 泛微图框信息栏通常在图框底部（下 30%）或右侧（右 35%）；取右下+底边覆盖区
-        return [x0, y0, x1, y0 + h * 0.35]
+        # v2.4.1：图框只审核右侧信息栏（右 25%、全高，含右侧 7 项固定栏与右侧设计信息正文）
+        return [x0 + w * 0.75, y0, x1, y1]
     # 支持自定义归一化坐标 "u0,v0,u1,v1" (0..1)
     parts = [float(p) for p in mode.split(",")]
     if len(parts) == 4:
@@ -228,7 +330,8 @@ def run(doc, outdir, auto=True, pages=None, crop_modes=None, dpi=200):
 
     if not plan:
         result = {"dxf": dxf_name, "items": [], "note": "未发现需要视觉复核的存疑页"}
-        json.dump(result, open(checks_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        with open(checks_path, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False, indent=2)
         print("无需视觉复核：未检出存疑页。")
         return result
 
@@ -258,7 +361,8 @@ def run(doc, outdir, auto=True, pages=None, crop_modes=None, dpi=200):
         "count": len(items),
         "items": items,
     }
-    json.dump(result, open(checks_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(checks_path, "w", encoding="utf-8") as fh:
+        json.dump(result, fh, ensure_ascii=False, indent=2)
     print(f"视觉复核清单已写入：{checks_path}（共 {len(items)} 页）")
     return result
 

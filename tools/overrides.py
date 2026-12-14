@@ -52,8 +52,12 @@ ALLOWED_TOP_KEYS = {
 }
 
 ALLOWED_RULE_KEYS = {
-    "R9", "R14", "R13", "R16", "R6", "R10", "E1", "notes_for_reviewer",
+    "R9", "R13", "R16", "R6", "R10", "notes_for_reviewer",
 }
+
+# 已于 v2.4.1 正式停用的覆盖规则键：配置 JSON 中仍保留时不判整文件 invalid，
+# 自动忽略并输出 warning 级诊断（status: "deprecated_rule" / "deprecated_only"）。
+DEPRECATED_OVERRIDE_RULES = {"R14", "E1"}
 
 # 不可突破黑名单（大小写不敏感匹配）：
 #   1) 三条铁律范围边界（原图区 page==0 / 打叉作废页）
@@ -80,16 +84,12 @@ FORBIDDEN_SUBKEYS_LOWER = {
     "R13": {"allow_empty", "allow_blank", "allow_missing", "skip_customer", "skip_address",
             "skip_title", "disable", "disabled", "skip", "enabled"},
     "R16": {"disable", "disabled", "skip", "enabled", "allow_no_items", "ignore_no_items"},
-    "R14": {"disable", "disabled", "skip", "enabled"},
     "R6": {"disable", "disabled", "skip", "enabled"},
     "R10": {"disable", "disabled", "skip", "enabled"},
-    "E1": {"disable", "disabled", "skip", "enabled"},
 }
 
 ALLOWED_R6_EXEMPT_VIEWS = {"结构图", "剖面图", "侧视图"}
 R6_EXEMPT_REQUIRED_SCOPE = {"cabinet_keywords", "order_no", "project"}
-E1_MIN_HEIGHT_MIN = 40.0
-E1_MIN_HEIGHT_MAX = 60.0
 
 _ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _TPL_VER_RE = re.compile(r"^(\d{4})\.(\d{2})\.(\d{2})$")
@@ -435,14 +435,15 @@ def _validate_rule_object(obj, filename):
             return False, None, "forbidden_rule", "禁止覆盖不可突破黑名单项：%s" % rk, 0
 
     for rk in rules:
-        if rk not in ALLOWED_RULE_KEYS:
+        if rk not in ALLOWED_RULE_KEYS and rk not in DEPRECATED_OVERRIDE_RULES:
             return False, None, "unknown_rule_key", (
                 "rules 含未知规则键 %r，允许范围：%s" % (rk, sorted(ALLOWED_RULE_KEYS))
             ), 0
 
+    deprecated_keys = sorted(rk for rk in rules if rk in DEPRECATED_OVERRIDE_RULES)
     norm_rules = {}
 
-    # 逐项校验白名单规则
+    # 逐项校验白名单规则（已停用的 R14/E1 自动跳过，不校验不执行）
     if "R9" in rules:
         r9 = rules["R9"]
         if not isinstance(r9, dict) or not r9:
@@ -455,34 +456,6 @@ def _validate_rule_object(obj, filename):
         if not _is_nonempty_str_list(r9.get("allow_frame_blocks")):
             return False, None, "invalid_r9", "rules.R9.allow_frame_blocks 必须为非空字符串列表", 0
         norm_rules["R9"] = {"allow_frame_blocks": [x.strip() for x in r9["allow_frame_blocks"]]}
-
-    if "R14" in rules:
-        r14 = rules["R14"]
-        if not isinstance(r14, dict) or not r14:
-            return False, None, "invalid_r14", "rules.R14 必须为非空对象", 0
-        for subk in r14:
-            if str(subk).lower() in FORBIDDEN_SUBKEYS_LOWER["R14"]:
-                return False, None, "forbidden_rule", "rules.R14 禁止设置 %s" % subk, 0
-            if subk not in {"min_template_version", "allow_missing_version_marker"}:
-                return False, None, "invalid_r14", "rules.R14 含未知参数：%s" % subk, 0
-        nr14 = {}
-        if "min_template_version" in r14:
-            try:
-                nr14["min_template_version"] = parse_template_version(r14["min_template_version"])
-            except ValueError as ex:
-                return False, None, "invalid_r14", str(ex), 0
-        if "allow_missing_version_marker" in r14:
-            if not isinstance(r14["allow_missing_version_marker"], bool):
-                return False, None, "invalid_r14", "rules.R14.allow_missing_version_marker 必须为布尔值", 0
-            nr14["allow_missing_version_marker"] = r14["allow_missing_version_marker"]
-        # R14 与 R9 联动阻断：单文件开启 allow_missing_version_marker 时，必须同时声明非空 R9.allow_frame_blocks
-        if nr14.get("allow_missing_version_marker") is True:
-            r9_blocks = (norm_rules.get("R9") or {}).get("allow_frame_blocks") or []
-            if not r9_blocks:
-                return False, None, "r14_requires_r9", (
-                    "rules.R14.allow_missing_version_marker=true 必须同时配置非空 rules.R9.allow_frame_blocks"
-                ), 0
-        norm_rules["R14"] = nr14
 
     if "R13" in rules:
         r13 = rules["R13"]
@@ -597,24 +570,6 @@ def _validate_rule_object(obj, filename):
             "extra_allowed_dim_layers": [x.strip() for x in r10["extra_allowed_dim_layers"]]
         }
 
-    if "E1" in rules:
-        e1 = rules["E1"]
-        if not isinstance(e1, dict) or not e1:
-            return False, None, "invalid_e1", "rules.E1 必须为非空对象", 0
-        for subk in e1:
-            if str(subk).lower() in FORBIDDEN_SUBKEYS_LOWER["E1"]:
-                return False, None, "forbidden_rule", "rules.E1 禁止设置 %s" % subk, 0
-            if subk not in {"min_text_height"}:
-                return False, None, "invalid_e1", "rules.E1 含未知参数：%s" % subk, 0
-        mh = e1.get("min_text_height")
-        if isinstance(mh, bool) or not isinstance(mh, (int, float)):
-            return False, None, "invalid_e1", "rules.E1.min_text_height 必须为数值（非布尔）", 0
-        if not (E1_MIN_HEIGHT_MIN <= float(mh) <= E1_MIN_HEIGHT_MAX):
-            return False, None, "invalid_e1_range", (
-                "rules.E1.min_text_height=%s 越界，必须位于闭区间 [40, 60]" % mh
-            ), 0
-        norm_rules["E1"] = {"min_text_height": mh}
-
     if "notes_for_reviewer" in rules:
         nfr = rules["notes_for_reviewer"]
         if not _is_nonempty_str_list(nfr):
@@ -637,6 +592,7 @@ def _validate_rule_object(obj, filename):
         "enabled": enabled,
         "priority": priority,
         "_ttl_days": ttl_days,
+        "_deprecated_rules": deprecated_keys,
     }
     return True, normalized, "", "", ttl_days
 
@@ -874,6 +830,51 @@ def load_overrides(overrides_dir=None, no_overrides=False, as_of=None, ctx=None,
             })
             continue
 
+        dep_keys = rule.pop("_deprecated_rules", []) or []
+        if dep_keys:
+            if not rule["rules"]:
+                # 忽略已停用规则（R14/E1）后无任何剩余有效规则：不生效、不报错、不阻断
+                msg = (
+                    "覆盖规则 %s 仅包含已于 v2.4.1 停用的规则（%s），已自动忽略且不生效"
+                    % (rule["id"], "、".join(dep_keys))
+                )
+                diagnostics.append({
+                    "file": fname,
+                    "id": rule["id"],
+                    "title": rule["title"],
+                    "approver": rule["approver"],
+                    "effective_from": rule["effective_from"],
+                    "expires_at": rule["expires_at"],
+                    "status": "deprecated_only",
+                    "level": "warning",
+                    "code": "deprecated_only",
+                    "deprecated_rules": dep_keys,
+                    "message": msg,
+                })
+                if warn_stdout:
+                    print("[WARN][overrides] %s" % msg)
+                continue
+            else:
+                msg = (
+                    "覆盖规则 %s 包含已于 v2.4.1 停用的规则（%s），已自动忽略，其余有效规则照常校验并生效"
+                    % (rule["id"], "、".join(dep_keys))
+                )
+                diagnostics.append({
+                    "file": fname,
+                    "id": rule["id"],
+                    "title": rule["title"],
+                    "approver": rule["approver"],
+                    "effective_from": rule["effective_from"],
+                    "expires_at": rule["expires_at"],
+                    "status": "deprecated_rule",
+                    "level": "warning",
+                    "code": "deprecated_rule",
+                    "deprecated_rules": dep_keys,
+                    "message": msg,
+                })
+                if warn_stdout:
+                    print("[WARN][overrides] %s" % msg)
+
         # enabled 开关
         if rule["enabled"] is False:
             diagnostics.append({
@@ -1080,20 +1081,10 @@ def merge_overrides(matched_rules):
                 seen_notes.add(note)
                 merged["notes_for_reviewer"].append({"text": note, "override_id": oid})
 
-        # 标量类：高优胜出，低优记 shadowed_by
+        # 标量类：高优胜出，低优记 shadowed_by（R14/E1 已于 v2.4.1 停用，不再参与合并）
         scalar_specs = []
-        if "R14" in rules:
-            if "min_template_version" in rules["R14"]:
-                scalar_specs.append(("R14.min_template_version", rules["R14"]["min_template_version"]))
-            if "allow_missing_version_marker" in rules["R14"]:
-                scalar_specs.append((
-                    "R14.allow_missing_version_marker",
-                    rules["R14"]["allow_missing_version_marker"],
-                ))
         if "R6" in rules and "section_substitutes_side" in rules["R6"]:
             scalar_specs.append(("R6.section_substitutes_side", rules["R6"]["section_substitutes_side"]))
-        if "E1" in rules and "min_text_height" in rules["E1"]:
-            scalar_specs.append(("E1.min_text_height", rules["E1"]["min_text_height"]))
 
         for skey, sval in scalar_specs:
             if skey not in scalar_winners:
@@ -1134,12 +1125,6 @@ def merge_overrides(matched_rules):
         if rules.get("notes_for_reviewer"):
             entry["notes_for_reviewer"] = list(rules["notes_for_reviewer"])
         active_overrides.append(entry)
-
-    # 跨文件合并复检：若合并结果允许 R14.allow_missing_version_marker，但合并后无非空 R9.allow_frame_blocks，强制拦截
-    r14_miss = merged["scalars"].get("R14.allow_missing_version_marker")
-    if r14_miss and r14_miss.get("value") is True and not merged["R9.allow_frame_blocks"]:
-        r14_miss["value"] = False
-        r14_miss["blocked_reason"] = "合并结果未包含非空 R9.allow_frame_blocks，禁止生效"
 
     return active_overrides, merged
 

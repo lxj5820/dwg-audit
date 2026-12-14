@@ -6,8 +6,8 @@
 
 只做「事实采集」，不做合规判断。判断留给调用方按 standards/redlines.md 执行。
 
-五金口径（2026-11-18 起）：只核对**名称**是否与产品库一致，
-规格缺失只作提醒、不判红线。产品库查找顺序：
+五金口径（v2.4.1）：只核对右侧信息栏内五金厂家/名称是否与产品库一致，
+彻底取消缺规格提醒（no_spec 恒为空列表，spec_tip 恒为空串）。产品库查找顺序：
 --hw 指定 → 输出目录 hardware_library.json / 产品库.json → standards/hardware-library.json
 （后者为本公司产品明细编译出的内置库，含 11 类 352 项名称与对应品牌）
 """
@@ -43,12 +43,97 @@ PHONE_RE = re.compile(r"1[3-9]\d{9}|(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}")
 # 制图栏：允许署我方设计师姓名 + 电话（2026-11-18 业务口径）
 DRAWING_FIELDS = ("制图", "绘图", "设计人", "制图人", "制图者")
 
-# 模板与图框（2026-12-12 依据《泛微-制图模板》2.11.24 实测定标）
-# 新图框块名 / 当前要求的最低模板版本；旧图框为「图框-泛微-赵诚*」，无版本标记
+# 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
 NEW_FRAME_BLOCK = "泛微图框-2026新"
 REQUIRED_TPL_VERSION = "2026.11.24"
 TPL_VERSION_RE = re.compile(
     r"泛微[-\uFF0D\s]制图模板\s*([0-9]{4}[.\-/][0-9]{1,2}[.\-/][0-9]{1,2})")
+
+# 图框底部固定模板栏名黑名单（归一化去空白/冒号/下划线/连字符后匹配）与右侧竖排信息栏锚点
+BOTTOM_FIXED_LABELS = {
+    "图纸名称+地址",
+    "三视图尺寸",
+    "柜体颜色",
+    "柜门颜色",
+    "收口/见光板颜色",
+    "柜体/柜门岔色",
+    "柜体/柜门合色",
+}
+RIGHT_PANEL_ANCHORS = {
+    "客户姓名", "安装地址", "图纸名称", "订单号", "订单编号",
+    "制图", "审核", "日期",
+}
+
+
+def _page_right_bounds(page_items, page_box):
+    """计算单页右侧竖排信息栏的几何边界 (right_panel_x, bottom_right_x)。
+
+    - right_panel_x：右侧信息栏（含右侧设计信息正文 MTEXT/TEXT）左边界，默认 x0 + 0.78*W，
+      兼顾锚点略左偏的旧图框或窄图框布局。
+    - bottom_right_x：底部区域（y <= y0 + 0.08*H）中右侧信息栏的左边界，
+      锚定到右侧竖排固定栏（客户姓名/安装地址/图纸名称/订单号/制图/审核/日期）左边缘略留余量，
+      确保底部「五金」固定栏名（实测 u≈0.788, v≈0.021）严格落在非审核区，不再抢配右侧「日期」值。
+    """
+    x0, y0, x1, y1 = page_box
+    w = max(x1 - x0, 1.0)
+    base_rx = x0 + 0.78 * w
+    anchor_xs = [
+        it["x"] for it in (page_items or [])
+        if normalize(it.get("t", "")) in RIGHT_PANEL_ANCHORS
+        and it.get("x", x0) >= x0 + 0.72 * w
+    ]
+    if anchor_xs:
+        ax_min = min(anchor_xs)
+        right_panel_x = min(base_rx, ax_min - 0.02 * w)
+        bottom_right_x = max(base_rx, ax_min - 0.03 * w)
+    else:
+        right_panel_x = base_rx
+        bottom_right_x = base_rx
+    return right_panel_x, bottom_right_x
+
+
+def _is_non_audit_zone(it, page_box=None, bottom_right_x=None):
+    """判断文字是否属于图框底部/左侧非审核区或底部固定模板栏名黑名单。
+
+    用于 pair_title_block / find_key_info 过滤，彻底隔离：
+      1) 底部固定栏名黑名单（图纸名称+地址、三视图尺寸、柜体颜色、柜门颜色、收口/见光板颜色、
+         柜体/柜门岔色、柜体/柜门合色）与含「三合一孔位朝外」的底部备注；
+      2) 页框底边且在右侧栏以左（y <= y0 + 0.08*H 且 x < bottom_right_x），含底部「五金」栏名；
+      3) 页框左侧边缘（x <= x0 + 0.05*W）动态 Filename FIELD。
+    """
+    nt = normalize(it.get("t", ""))
+    if nt in BOTTOM_FIXED_LABELS or "三合一孔位朝外" in nt:
+        return True
+    if page_box is not None:
+        x0, y0, x1, y1 = page_box
+        w = max(x1 - x0, 1.0)
+        h = max(y1 - y0, 1.0)
+        ix, iy = it.get("x", 0.0), it.get("y", 0.0)
+        # 左侧边缘动态 Filename FIELD
+        if ix <= x0 + 0.05 * w:
+            return True
+        # 底部非审核区（右侧栏以左）
+        brx = bottom_right_x if bottom_right_x is not None else (x0 + 0.78 * w)
+        if iy <= y0 + 0.08 * h:
+            if ix < brx:
+                return True
+            # 兜底：无右侧锚点时，底部区裸「五金」固定栏名仍剔除（右侧栏不会出现裸「五金」栏名）
+            if nt == "五金" and ix < x0 + 0.84 * w:
+                return True
+    return False
+
+
+def _filter_right_panel_items(page_items, page_box):
+    """过滤单页文字，只保留右侧信息栏审核区（剔除底部固定栏名/底部非审核区/左侧边缘）。"""
+    if not page_box:
+        return [it for it in page_items if not _is_non_audit_zone(it)]
+    right_panel_x, bottom_right_x = _page_right_bounds(page_items, page_box)
+    cleaned = [
+        it for it in page_items
+        if not _is_non_audit_zone(it, page_box=page_box, bottom_right_x=bottom_right_x)
+    ]
+    right_only = [it for it in cleaned if it.get("x", 0.0) >= right_panel_x]
+    return right_only if right_only else cleaned
 
 
 def _ver_key(value):
@@ -459,10 +544,11 @@ def _is_craft_note(t):
     return len(t.strip()) > 4 and bool(_CRAFT_NOTE_RE.search(t))
 
 
-def pair_title_block(items):
+def pair_title_block(items, page_boxes=None):
     """按页配对信息栏字段，避免多页并排时把别页的文字当成本页的值。
 
-    只配对图框页（page>=1）。page==0 是客户原图区，那里的「客户信息 / 设计师 / 门铰类型」
+    只配对图框页（page>=1）的右侧信息栏审核区，彻底隔离底部固定栏名/非审核区与左侧边缘。
+    page==0 是客户原图区，那里的「客户信息 / 设计师 / 门铰类型」
     是原图自己的图签，不是本单信息栏，混进来会直接判错 R13。
     """
     pages = {}
@@ -473,7 +559,11 @@ def pair_title_block(items):
     for pg in sorted(pages):
         if has_frames and pg < 1:
             continue
-        for r in _pair_one_page(pages[pg]):
+        pbox = (page_boxes[pg - 1]
+                if page_boxes and isinstance(pg, int) and 1 <= pg <= len(page_boxes)
+                else None)
+        scoped = _filter_right_panel_items(pages[pg], pbox)
+        for r in _pair_one_page(scoped):
             r["page"] = pg
             out.append(r)
     return out
@@ -892,13 +982,38 @@ def check_order_no(title_block):
     }
 
 
-def find_key_info(items, title_block, hw_lib=None):
-    """只在信息栏区域内找，避免把图内说明文字当成已填写。
+def find_key_info(items, title_block, hw_lib=None, page_boxes=None):
+    """只在右侧信息栏审核区内找，避免把图内说明或底部固定模板栏名当成已填写。
 
-    信息栏范围 = 该页所有栏名/栏值坐标的外包框（略放宽）。
-    五金口径（2026-11-18）：只核对名称是否在产品库/标准词表，规格缺失仅提醒。
+    信息栏范围 = 该页所有栏名/栏值坐标的外包框（略放宽），传入 page_boxes 时叠加右侧栏几何隔离。
+    五金口径（v2.4.1）：只核对厂家/名称是否在产品库/标准词表，彻底取消缺规格提醒。
     """
     hw_lib = hw_lib or {"loaded": False, "path": "", "categories": {}}
+    # 先按页剔除底部固定栏名黑名单、底部非审核区与左侧边缘；传入 page_boxes 时仅保留右侧信息栏带
+    if page_boxes:
+        by_pg_raw = {}
+        for it in items:
+            by_pg_raw.setdefault(it.get("page", 0), []).append(it)
+        bounds_by_pg = {}
+        for pg, p_its in by_pg_raw.items():
+            if isinstance(pg, int) and 1 <= pg <= len(page_boxes):
+                bounds_by_pg[pg] = (page_boxes[pg - 1], _page_right_bounds(p_its, page_boxes[pg - 1]))
+        filtered_items = []
+        for it in items:
+            pg = it.get("page", 0)
+            if pg in bounds_by_pg:
+                pbox, (rx_min, brx_min) = bounds_by_pg[pg]
+                if _is_non_audit_zone(it, page_box=pbox, bottom_right_x=brx_min):
+                    continue
+                if it.get("x", 0.0) < rx_min:
+                    continue
+            else:
+                if _is_non_audit_zone(it):
+                    continue
+            filtered_items.append(it)
+    else:
+        filtered_items = [it for it in items if not _is_non_audit_zone(it)]
+
     pts = {}
     for r in title_block:
         pts.setdefault(r.get("page", 0), []).append((r["x"], r["y"]))
@@ -910,7 +1025,7 @@ def find_key_info(items, title_block, hw_lib=None):
 
     # page=0 表示不属于任何页框（客户原图、旧模板残留），不能算作本单信息栏
     framed = {pg for pg in boxes if pg >= 1}
-    panel = [it for it in items
+    panel = [it for it in filtered_items
              if (it.get("page", 0) in framed or not framed)
              and (lambda b: b and b[0] <= it["x"] <= b[2] and b[1] <= it["y"] <= b[3])(
                  boxes.get(it.get("page", 0)))]
@@ -965,7 +1080,6 @@ def find_key_info(items, title_block, hw_lib=None):
         elif st == "hint":
             hints.append(it["raw"])
 
-    no_spec = [it["raw"] for it in hw if not it["has_spec"]]
     if not hw and not hw_generic:
         verdict, ev = "no_items", "信息栏未出现任何五金项"
     elif not hw:
@@ -991,9 +1105,9 @@ def find_key_info(items, title_block, hw_lib=None):
         "spec_only": spec_only[:6],
         "hints": hints[:6],
         "external": external[:6],
-        "no_spec": no_spec[:8],
-        "spec_tip": ("%d 项五金未写规格，建议补型号/度数/长度（仅提醒，不判红线）" % len(no_spec))
-                    if no_spec else "",
+        # v2.4.1 口径：五金只核厂家/名称，彻底取消缺规格提示
+        "no_spec": [],
+        "spec_tip": "",
         "hint_tip": ("%d 项五金名称在库中无对应，仅提示（拉手/衣通/挂衣钩 允许描述性写法）" % len(hints))
                     if hints else "",
         "library": {"loaded": hw_lib["loaded"], "path": hw_lib["path"],
@@ -1116,6 +1230,9 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
         "other_hits": facts.get("other_hits") or {},
         "other_hits_original_count": len(facts.get("other_hits_original") or {}),
         "font": {
+            "deprecated": True,
+            "small_text_deprecated": True,
+            "note": "E1 字高审核已于 v2.4.1 停用，标注/正文/表头字高一律不审，以下仅作历史诊断参考",
             "height_dist": facts.get("height_dist"),
             "small_text_count": facts.get("small_text_count"),
             "small_text_body_count": facts.get("small_text_body_count"),
@@ -1139,15 +1256,6 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
         "active_overrides": facts.get("active_overrides") or [],
         "override_diagnostics": facts.get("override_diagnostics") or [],
     }
-    if facts.get("small_text_body_override"):
-        _e1o = facts["small_text_body_override"]
-        summary["font"].update({
-            "overridden": True,
-            "override_ids": _e1o.get("override_ids") or [],
-            "min_text_height": _e1o.get("min_text_height"),
-            "raw_min_text_height": _e1o.get("raw_min_text_height"),
-            "raw_small_text_body_count": _e1o.get("raw_small_text_body_count"),
-        })
     if facts.get("dim_layers_frame_override"):
         _r10o = facts["dim_layers_frame_override"]
         summary["dimensions"].update({
@@ -1484,7 +1592,11 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
 
 
 def _apply_template_overrides(template, merged, record_effect):
-    """对 template（R9/R14）应用局部口径覆盖，严格保留双轨原值，严禁放行 frame_state=='none'。"""
+    """对 template（R9）应用局部口径覆盖，严格保留双轨原值，严禁放行 frame_state=='none'。
+
+    v2.4.1 起 R14 正式停用，frame_state 为 'new' 或经 R9 放行为 'allowed' 时 verdict 固定为 'ok'，
+    不再执行 R14 覆盖逻辑、不产生 R14 applied_effects。
+    """
     if not isinstance(template, dict) or not merged:
         return
     raw_frame_state = template.get("frame_state")
@@ -1493,19 +1605,16 @@ def _apply_template_overrides(template, merged, record_effect):
         return
 
     raw_verdict = template.get("verdict")
-    raw_req_ver = template.get("required_version", REQUIRED_TPL_VERSION)
     raw_using_new = template.get("using_new_frame")
     allow_blocks = merged.get("R9.allow_frame_blocks") or []
     allowed_map = {e["value"]: e["override_id"] for e in allow_blocks}
 
     used_oids = []
-    r9_matched = False
 
-    # 1. R9：放行指定旧图框块
+    # R9：放行指定旧图框块
     if raw_frame_state == "old" and allowed_map:
         fb = template.get("frame_blocks") or []
         if fb and all(b == NEW_FRAME_BLOCK or b in allowed_map for b in fb):
-            r9_matched = True
             matched_blocks = [b for b in fb if b in allowed_map]
             r9_oids = []
             for b in matched_blocks:
@@ -1515,6 +1624,12 @@ def _apply_template_overrides(template, merged, record_effect):
                 if oid not in used_oids:
                     used_oids.append(oid)
             template["frame_state"] = "allowed"
+            template["verdict"] = "ok"
+            template["raw_frame_state"] = raw_frame_state
+            template["raw_verdict"] = raw_verdict
+            template["raw_using_new_frame"] = raw_using_new
+            template["overridden"] = True
+            template["override_ids"] = used_oids
             for oid in r9_oids:
                 record_effect(oid, {
                     "clause": "R9",
@@ -1523,59 +1638,6 @@ def _apply_template_overrides(template, merged, record_effect):
                     "effective": "allowed",
                     "detail": "放行旧图框块：%s" % "、".join(matched_blocks),
                 })
-
-    # 2. R14：最低模板版本与无版本标记联动放行
-    if template.get("frame_state") in ("new", "allowed"):
-        scalars = merged.get("scalars") or {}
-        min_ver_info = scalars.get("R14.min_template_version")
-        allow_miss_info = scalars.get("R14.allow_missing_version_marker")
-        eff_req_ver = min_ver_info["value"] if min_ver_info else raw_req_ver
-        tpl_best = template.get("version")
-
-        if tpl_best is None:
-            # allow_missing_version_marker 仅在合并结果有非空 R9.allow_frame_blocks 且命中放行图框时生效
-            if (allow_miss_info and allow_miss_info.get("value") is True
-                    and allow_blocks and r9_matched):
-                new_verdict = "ok"
-                oid = allow_miss_info["override_id"]
-                if oid not in used_oids:
-                    used_oids.append(oid)
-                record_effect(oid, {
-                    "clause": "R14",
-                    "target": "template.verdict",
-                    "raw": raw_verdict,
-                    "effective": "ok",
-                    "detail": "放行图框无模板版本标记（与 R9.allow_frame_blocks 联动生效）",
-                })
-            else:
-                new_verdict = "未带版本标记"
-        else:
-            if _ver_key(tpl_best) < _ver_key(eff_req_ver):
-                new_verdict = "模板版本过旧"
-            else:
-                new_verdict = "ok"
-                if min_ver_info and _ver_key(tpl_best) < _ver_key(raw_req_ver):
-                    oid = min_ver_info["override_id"]
-                    if oid not in used_oids:
-                        used_oids.append(oid)
-                    template["required_version"] = eff_req_ver
-                    record_effect(oid, {
-                        "clause": "R14",
-                        "target": "template.verdict",
-                        "raw": raw_verdict,
-                        "effective": "ok",
-                        "detail": "最低模板版本放宽至 %s（实测 %s）" % (eff_req_ver, tpl_best),
-                    })
-
-        if used_oids:
-            template["verdict"] = new_verdict
-            template["raw_frame_state"] = raw_frame_state
-            template["raw_verdict"] = raw_verdict
-            template["raw_using_new_frame"] = raw_using_new
-            if template.get("required_version") != raw_req_ver:
-                template["raw_required_version"] = raw_req_ver
-            template["overridden"] = True
-            template["override_ids"] = used_oids
 
 
 def _apply_order_no_overrides(order_no, merged, record_effect):
@@ -1861,43 +1923,6 @@ def _apply_dim_layer_overrides(dim_layers_frame_counter, merged, record_effect):
     return eff_list, ovr_meta
 
 
-def _apply_e1_overrides(non_frame, has_frames, small, small_body, merged, record_effect):
-    """对 small_text_body（E1）应用 min_text_height 放宽，保留主标准原统计与明细。"""
-    e1_scalar = ((merged or {}).get("scalars") or {}).get("E1.min_text_height")
-    if not e1_scalar:
-        return small, small_body, None
-
-    eff_min_h = float(e1_scalar["value"])
-    oid = e1_scalar["override_id"]
-    new_small = [t for t in non_frame if 0 < t["h"] < eff_min_h]
-    new_small_body = [t for t in new_small if not has_frames or t.get("page", 0) >= 1]
-    if len(new_small_body) == len(small_body) and len(new_small) == len(small):
-        return small, small_body, None
-
-    record_effect(oid, {
-        "clause": "E1",
-        "target": "small_text_body",
-        "raw_min_text_height": 60,
-        "min_text_height": eff_min_h,
-        "raw_count": len(small_body),
-        "effective_count": len(new_small_body),
-        "detail": "E1 字高下限由 60 放宽至 %g（正文小字 %d -> %d）"
-                  % (eff_min_h, len(small_body), len(new_small_body)),
-    })
-    ovr_meta = {
-        "overridden": True,
-        "override_ids": [oid],
-        "raw_min_text_height": 60,
-        "min_text_height": eff_min_h,
-        "raw_small_text_count": len(small),
-        "raw_small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in small][:40],
-        "raw_small_text_body_count": len(small_body),
-        "raw_small_text_body": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]}
-                                for t in small_body][:40],
-    }
-    return new_small, new_small_body, ovr_meta
-
-
 def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             file_label=None, dxf_label=None,
             overrides_dir=None, no_overrides=False, as_of=None):
@@ -1946,10 +1971,9 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             frames.append({"block": ins.dxf.name, "bbox": box,
                            "attribs": {a.dxf.tag: a.dxf.text for a in ins.attribs}})
 
-    # 模板与图框版本（R9 / R14 的机检口径，2026-12-12 依据新版制图模板实测定标）
-    #   · 新图框块名固定为「泛微图框-2026新」，与旧图框「图框-泛微-赵诚*」并存于历史图纸
-    #   · 新图框块内带版本标记「泛微-制图模板 YYYY.MM.DD更新」（块内字高 1.5，随插入缩放后进入 texts）
-    #   · 旧图框没有版本标记，因此「无标记」不能直接判 R14，需先确认用的是新图框
+    # 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
+    #   · frame_state: "new" 仅认「泛微图框-2026新」，经 overrides R9 放行则为 "allowed"，均判 verdict="ok"
+    #   · "old" / "none" 命中 R9；version_markers / version 仅作纯参考字段，不改变 verdict
     frame_blocks = sorted({f["block"] for f in frames})
     tpl_marks = sorted({
         m.group(1)
@@ -1965,12 +1989,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
     else:
         tpl_frame = "old"
     if tpl_frame == "new":
-        if tpl_best is None:
-            tpl_verdict = "未带版本标记"
-        elif _ver_key(tpl_best) < _ver_key(REQUIRED_TPL_VERSION):
-            tpl_verdict = "模板版本过旧"
-        else:
-            tpl_verdict = "ok"
+        tpl_verdict = "ok"
     elif tpl_frame == "old":
         tpl_verdict = "旧图框"
     else:
@@ -1984,9 +2003,24 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         "version": tpl_best,
         "required_version": REQUIRED_TPL_VERSION,
         "verdict": tpl_verdict,
-        "rule": "R9：图框块须为 %s；R14：模板版本须 ≥ %s（旧图框无版本标记，先判 R9）"
-                % (NEW_FRAME_BLOCK, REQUIRED_TPL_VERSION),
+        "rule": "R9：图框块须为 %s（R14 模板版本标记已于 v2.4.1 停用，不再依版本标记判红线）"
+                % NEW_FRAME_BLOCK,
     }
+
+    # 图框文字标记：提前打标供信息栏/非审核区隔离与下游模块复用
+    # 三类都算图框文字：图框块内文字 / 块属性（页码、图纸名称）/ 图框类图层上的文字
+    def mark_frame_text(t):
+        src = t.get("src") or ""
+        layer = t.get("layer") or ""
+        if "图框" in layer or "图框" in src:
+            return True
+        if src.endswith(">attr"):
+            head = src[:-5]
+            return not head or head in frame_names or "图框" in head
+        return src.split(">")[0] in frame_names if src else False
+
+    for t in items:
+        t["is_frame"] = mark_frame_text(t)
 
     # 打叉作废页：整页不参与判定（redlines.md「不复核区域」）。
     # 只认 voids.json["pages"] 里明确 void == True（覆盖 ≥50%）的页，不能把覆盖不足半页的弱重叠页误当成作废页！
@@ -2011,12 +2045,13 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             void_pages = set()
 
     # 信息栏配对先做：联系方式需要「制图栏署名」来判断「设计师」栏是不是我方同一个人
-    tb = pair_title_block(items)
+    tb = pair_title_block(items, page_boxes=page_boxes)
     if void_pages:
         tb = [r for r in tb if r.get("page") not in void_pages]
     # 过滤掉底部/边框固定模板栏名（不检查图框固定模板内容）
-    _TEMPLATE_SKIP = {"图纸名称+地址", "三视图尺寸", "柜体颜色", "柜门颜色", "收口/见光板颜色", "柜体/柜门岔色", "柜体/柜门合色"}
-    tb = [r for r in tb if normalize(r.get("field", "")) not in _TEMPLATE_SKIP]
+    tb = [r for r in tb
+          if normalize(r.get("field", "")) not in BOTTOM_FIXED_LABELS
+          and "三合一孔位朝外" not in normalize(r.get("field", ""))]
 
     # 右侧信息栏专项补全（如「泛微图框-2026新」右侧竖排信息栏；自动跳过底部/边框固定模板栏名）
     _RIGHT_LABELS = {
@@ -2041,11 +2076,14 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             continue
         _x0, _y0, _x1, _y1 = _pb
         _pw, _ph = max(_x1 - _x0, 1.0), max(_y1 - _y0, 1.0)
-        # 仅取图框右侧信息栏（x >= 右 22%），跳过底部固定模板栏（y < 底 5%）
-        _rx_min = _x0 + _pw * 0.78
+        _p_all = [it for it in items if it.get("page") == _pno]
+        _rx_min, _brx_min = _page_right_bounds(_p_all, _pb)
         _ry_min = _y0 + _ph * 0.01
-        _ritems = [it for it in items if it.get("page") == _pno
-                   and it.get("x", 0) >= _rx_min and it.get("y", 0) >= _ry_min]
+        _ritems = [
+            it for it in _p_all
+            if it.get("x", 0) >= _rx_min and it.get("y", 0) >= _ry_min
+            and not _is_non_audit_zone(it, page_box=_pb, bottom_right_x=_brx_min)
+        ]
         if not _ritems:
             continue
         _labels = []
@@ -2054,7 +2092,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             _nt = normalize(it.get("t", ""))
             if _nt in _RIGHT_LABELS:
                 _labels.append((it, _RIGHT_LABELS[_nt]))
-            elif _nt not in _TEMPLATE_SKIP and _nt != "五金":
+            elif _nt not in BOTTOM_FIXED_LABELS and _nt != "五金":
                 _vals.append(it)
         for _lit, _fname in _labels:
             _fkey = (_pno, _tb_norm_key(_fname))
@@ -2156,29 +2194,13 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         if _res:
             view_dim_checks.append(_res)
 
-    # 图框文字标记：字高检测完全跳过，不参与统计也不参与扣分
-    # 三类都算图框文字：图框块内文字 / 块属性（页码、图纸名称）/ 图框类图层上的文字
-    # （设计信息 MTEXT 常直接画在 W-图框 层而不在块里，只看 src 会漏掉它）
-    def mark_frame_text(t):
-        src = t.get("src") or ""
-        layer = t.get("layer") or ""
-        if "图框" in layer or "图框" in src:
-            return True
-        if src.endswith(">attr"):
-            head = src[:-5]
-            return not head or head in frame_names or "图框" in head
-        return src.split(">")[0] in frame_names if src else False
-
-    for t in items:
-        t["is_frame"] = mark_frame_text(t)
-
-    # 字高：只看非图框文字。图框栏名、栏值、设计信息、页码、日期一律不检测。
+    # 字高诊断统计（E1 字高审核已于 v2.4.1 停用，仅保留向后兼容诊断字段并排除 void_pages，绝不用于扣分/告警）
     non_frame = [t for t in items if not t["is_frame"]]
     frame_texts = [t for t in items if t["is_frame"]]
     dist = collections.Counter(t["h"] for t in non_frame)
-    small = [t for t in non_frame if 0 < t["h"] < 60]
-    # 正文小字再排除不属于任何页框的原图区（page=0）
-    small_body = [t for t in small if not has_frames or t.get("page", 0) >= 1]
+    small = [t for t in non_frame if 0 < t["h"] < 60 and t.get("page", 0) not in void_pages]
+    # 正文小字再排除不属于任何页框的原图区（page=0）与打叉作废页（void_pages）
+    small_body = [t for t in small if (not has_frames or t.get("page", 0) >= 1) and t.get("page", 0) not in void_pages]
     frame_small_count = sum(1 for t in frame_texts if 0 < t["h"] < 60)
 
     # 标注 / 图层 / 块
@@ -2188,7 +2210,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
 
     hw_lib = load_hw_library(hw_arg, os.path.dirname(os.path.abspath(outpath)))
     items_scoped = [it for it in items if it.get("page") not in void_pages] if void_pages else items
-    key_info = find_key_info(items_scoped, tb, hw_lib)
+    key_info = find_key_info(items_scoped, tb, hw_lib, page_boxes=page_boxes)
     order_no = check_order_no(tb)
 
     # 局部口径覆盖：在 title_block（仅 page>=1 非作废页）与原始 order_no 提取完成后统一匹配
@@ -2218,15 +2240,12 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         if target is not None:
             target.setdefault("applied_effects", []).append(effect)
 
-    # 双轨注入覆盖效果（绝不抹除主标准原值）
+    # 双轨注入覆盖效果（绝不抹除主标准原值；R14/E1 已于 v2.4.1 停用，不再执行覆盖）
     _apply_template_overrides(template, merged_overrides, _record_effect)
     _apply_order_no_overrides(order_no, merged_overrides, _record_effect)
     _apply_hw_overrides(key_info.get("五金"), merged_overrides, _record_effect)
     eff_dim_layers_frame, dim_layers_frame_ovr = _apply_dim_layer_overrides(
         dim_layers_frame, merged_overrides, _record_effect
-    )
-    eff_small, eff_small_body, e1_ovr = _apply_e1_overrides(
-        non_frame, has_frames, small, small_body, merged_overrides, _record_effect
     )
 
     # 按页关键项（只用于 facts_summary.json，不写进 facts.json）
@@ -2238,7 +2257,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         for pg in sorted(p for p in by_page if isinstance(p, int) and p >= 1):
             p_items = [it for it in items_scoped if it.get("page") == pg]
             if p_items:
-                p_ki = find_key_info(p_items, by_page[pg], hw_lib)
+                p_ki = find_key_info(p_items, by_page[pg], hw_lib, page_boxes=page_boxes)
                 _apply_hw_overrides(p_ki.get("五金"), merged_overrides, record_effect=None)
                 page_key_info[str(pg)] = _compact_key_info(p_ki)
 
@@ -2267,7 +2286,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             "text_in_original": len(orig_texts),
             "original_samples": [{"t": t["t"][:40], "x": t["x"], "y": t["y"]}
                                  for t in orig_texts][:20],
-            "font_check": "不检测图框文字字高（is_frame: true）；图框栏名/栏值/设计信息/页码/日期均豁免",
+            "font_check": "E1 字高审核已于 v2.4.1 停用（标注/正文/表头字高一律不审）；small_text_body 仅作历史诊断参考",
             "frame_text_count": len(frame_texts),
             "frame_small_text_count": frame_small_count,
         },
@@ -2287,11 +2306,12 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
                        "rows": (hw_lib.get("meta") or {}).get("rows_hardware"),
                        "categories": sorted((hw_lib.get("categories") or {}).keys())},
         "height_dist": [[h, c] for h, c in dist.most_common(15)],
-        "small_text_count": len(eff_small),
-        "small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in eff_small][:40],
-        "small_text_body_count": len(eff_small_body),
+        "small_text_deprecated": True,
+        "small_text_count": len(small),
+        "small_text": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]} for t in small][:40],
+        "small_text_body_count": len(small_body),
         "small_text_body": [{"t": t["t"][:50], "h": t["h"], "layer": t["layer"]}
-                            for t in eff_small_body][:40],
+                            for t in small_body][:40],
         "zero_height_count": sum(1 for t in non_frame if t["h"] == 0),
         "dim_count": len(dims),
         "dim_layers": dim_layers.most_common(8),
@@ -2300,21 +2320,6 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         "active_overrides": active_overrides,
         "override_diagnostics": override_diagnostics,
     }
-    if e1_ovr:
-        facts["raw_small_text_count"] = e1_ovr["raw_small_text_count"]
-        facts["raw_small_text"] = e1_ovr["raw_small_text"]
-        facts["raw_small_text_body_count"] = e1_ovr["raw_small_text_body_count"]
-        facts["raw_small_text_body"] = e1_ovr["raw_small_text_body"]
-        facts["raw_min_text_height"] = e1_ovr["raw_min_text_height"]
-        facts["min_text_height"] = e1_ovr["min_text_height"]
-        facts["small_text_body_override"] = {
-            "overridden": True,
-            "override_ids": e1_ovr["override_ids"],
-            "raw_min_text_height": e1_ovr["raw_min_text_height"],
-            "min_text_height": e1_ovr["min_text_height"],
-            "raw_small_text_body_count": e1_ovr["raw_small_text_body_count"],
-            "small_text_body_count": len(eff_small_body),
-        }
     if dim_layers_frame_ovr:
         facts["raw_dim_layers_frame"] = dim_layers_frame_ovr["raw_dim_layers_frame"]
         facts["dim_layers_frame_override"] = dim_layers_frame_ovr
@@ -2336,8 +2341,8 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
           % (len(msp), len(layers), len(items), len(dims)))
     print("判定范围：图框内 %d 条文字 / 原图区 %d 条文字（原图区不判）"
           % (len(in_frame_texts), len(orig_texts)))
-    print("字高检测：跳过图框文字 %d 条（其中 <60 的 %d 条也不计）；检测 %d 条"
-          % (len(frame_texts), frame_small_count, len(non_frame)))
+    print("字高统计（E1 已于 v2.4.1 停用，仅诊断参考）：图框文字 %d 条，非图框 %d 条"
+          % (len(frame_texts), len(non_frame)))
     print("联系方式（图框内，参与 R2）：客户方 %d 处、我方/放行 %d 处、无法判定栏位 %d 处"
           % (len(cust), len(ours), len(unk)))
     for c in contacts[:8]:
