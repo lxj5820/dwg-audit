@@ -1,0 +1,57 @@
+{
+  "$comment": "局部口径覆盖示例模板（文件名以 _ 开头，tools/overrides.py 默认忽略）。复制为非 _ 开头 .json 后请仅保留经审批通过的 scope 与 rules；严禁覆盖三条铁律（原图区/作废页）、R1-R4、R15 及评分权重与一票否决闸门。",
+  "schema": "dwg-audit/override/1",
+  "id": "OVR-2026-EXAMPLE",
+  "title": "示例楼盘A 局部口径特批放宽模板",
+  "enabled": true,
+  "priority": 10,
+  "scope": {
+    "project": ["示例楼盘A"],
+    "cabinet_keywords": ["开放格"]
+  },
+  "rules": {
+    "R9": {
+      "allow_frame_blocks": ["示例历史图框-旧版"]
+    },
+    "R14": {
+      "min_template_version": "2026.08.17",
+      "allow_missing_version_marker": true
+    },
+    "R13": {
+      "extra_order_patterns": [
+        {
+          "regex": "^XM-\\d{6}$",
+          "label": "示例项目特批单号 XM-XXXXXX"
+        }
+      ]
+    },
+    "R16": {
+      "extra_brands": {
+        "铰链": ["示例特批品牌A"]
+      },
+      "extra_products": {
+        "抽轨": ["示例特批三节轨450"]
+      },
+      "hint_categories": ["气撑"]
+    },
+    "R6": {
+      "exempt_views": ["侧视图"],
+      "force_no_door_keywords": ["示例开放架"],
+      "section_substitutes_side": false
+    },
+    "R10": {
+      "extra_allowed_dim_layers": ["EX_DIM_LEGACY"]
+    },
+    "E1": {
+      "min_text_height": 50
+    },
+    "notes_for_reviewer": [
+      "本文件为字段齐全的配置模板，实际登记请删除未获批的规则项，只保留审批单明确同意的放宽范围。"
+    ]
+  },
+  "reason": "示例楼盘A 合同约定沿用历史图框与特批五金清单，经工艺审批在有效期内局部放宽",
+  "approver": "审批人-工艺负责人",
+  "ticket": "DEMO-TICKET-001",
+  "effective_from": "2026-12-01",
+  "expires_at": "2027-03-01"
+}

@@ -27,9 +27,11 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
   ole/manifest.json             ← 逐条 bbox / 像素 / 比例误差
   ole_pages.json                ← 每个 OLE 归属哪一页（含页外清单）
   voids.json                    ← 打叉作废的叉号：bbox / 覆盖页 / 分级
-  facts.json  pages_analysis.json  cabinets.json
+  facts.json  facts_summary.json  pages_analysis.json  cabinets.json
   img/pageN.svg | pageN_night.svg | pageN_blue.svg  pages.json
 ```
+
+> `facts.json` 与精简版 `facts_summary.json` 同步包含 `active_overrides[]`（命中的生效特批规则及 `applied_effects`）与 `override_diagnostics[]`（拒载/禁用/未生效/过期/超 180 天诊断记录）。
 
 **引擎策略**：`auto`（默认）先用 cadcraft；若 DXF 里检出天正/浩辰自定义对象痕迹（`_TCH_`、`$TCH`、`$TwtSys$`、`IAEC_`、`AEC_WALL`），自动改用 ODA 重转 —— cadcraft 会静默丢弃这类对象，宁可慢也不能少墙少门。两条路都缺时报错并给安装指引。
 
@@ -45,6 +47,9 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 --force "客户姓名"                      # 指定图框锚点文字
 --frames "x0,y0,x1,y1;x0,y0,x1,y1"      # 直接给页框矩形（最后手段，见下方警告）
 --hw "产品库.json"                      # 临时换用别的五金库；默认用内置库
+--overrides-dir "<目录>"                # 指定局部口径覆盖目录（默认 standards/overrides/）
+--no-overrides                          # 关闭局部口径覆盖，严格按主标准执行
+--as-of YYYY-MM-DD                      # 指定有效期判定基准日（默认今天，便于回溯复测）
 ```
 
 以 `.dxf` 作为输入也可，跳过转换。
@@ -280,8 +285,9 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 - **R2 联系方式**：只禁止客户及客户方设计师，只读 `contact_hits[]`（图框内且已排作废页）；制图/绘图栏等我方署名（`allowed: true`）完全放行不扣分。
 - **R5 一框多柜**：允许同柜多面同页（不判 R5、不扣 A2），仅跨柜同框未拆分命中 R5。
 - **R6 视图完整性（按图纸名称跨页合并）**：读 `cabinets.json` 的 `required`/`missing`/`complete`；门图 ≡ 立面图，取消「剖面代侧视」（不以 `side_ok`/`side_source` 替代判定）；无图纸名称页统一归入 `unassigned_pages`（`judgeable: false`，按 R13/C2 处置不重复判 R6）；缺视图命中 R6/R7 时不在 B 组重复扣分。
-- **R9 / R13 / R14 / R15 / R16**：R9/R14 读 `facts.json.template`（新图框 `泛微图框-2026新`、模板 `2026.11.24`）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（五金只核名称，`hints` 与 `no_spec` 仅提示不判红，设计信息栏允许空白）。
-- **E1 / E2（原 R11/R12 已降级）**：E1 字高 `h ≥ 60` 合格、`h < 60` 扣分（读 `small_text_body_count`，图框文字豁免）；E2 打印样式查 PDF，未提供按 50% 计。
+- **R9 / R10 / R13 / R14 / R15 / R16**：R9/R14 读 `facts.json.template`（新图框 `泛微图框-2026新` 或特批 `allowed` 通过、模板 `2026.11.24`）；R10 同查 `dim_layers_frame` 与 `dim_layers_frame_override`（防剔除放行层后空数组误判）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（五金只核名称，`match_by: "override"` 放行须留痕，`hints` 与 `no_spec` 仅提示不判红，设计信息栏允许空白）。
+- **E1 / E2（原 R11/R12 已降级）**：E1 先看 `font.min_text_height`（默认 60），`h ≥ min_text_height` 合格、`h < min_text_height` 扣分（读 `small_text_body_count`，图框文字豁免）；E2 打印样式查 PDF，未提供按 50% 计。
+- **局部口径覆盖（`standards/overrides/`）**：凡 `active_overrides[]` 含非空 `applied_effects`（或 `cabinets[].override_ids` 非空），写 `report.json` 时必须披露到 `policy_overrides[]`（与视觉复核 `overrides[]` 严格分轨）并在 `line` 注明放宽项数；治理边界见 `standards/README.md`。
 
 ## 问题点精准标注（默认必做，见第 5 步）
 
@@ -302,6 +308,6 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 
 ## 2.3.3 流程补充
 
-1. **优先读取 `facts_summary.json`**：`run_all.py` 在保留完整 `facts.json` 的同时自动生成精简版 `facts_summary.json`（含右侧信息栏配对、关键项、三视图尺寸候选 `view_dim_checks`），审图判定优先读它。
-2. **存疑页视觉复核**：遇到信息栏配对为空、视图缺失（含 `door_assumed: true`）或 `view_dim_checks` 候选冲突时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 二次核验；若有改判，在 `report.json` 中写入 `overrides[]` 留痕。
-3. **自动校验**：`workflow/report.py` 出报告前会自动运行 `tools/validate_report.py` 校验 `report.json`（如需跳过可传 `--skip-validate`）。
+1. **优先读取 `facts_summary.json`**：`run_all.py` 在保留完整 `facts.json` 的同时自动生成精简版 `facts_summary.json`（含右侧信息栏配对、关键项、三视图尺寸候选 `view_dim_checks`、以及 `active_overrides[]` / `override_diagnostics[]`），审图判定优先读它。
+2. **存疑页视觉复核**：遇到信息栏配对为空、视图缺失（含 `door_assumed: true`）或 `view_dim_checks` 候选冲突时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 二次核验；若有改判，在 `report.json` 中写入 `overrides[]` 留痕（注意与局部口径覆盖 `policy_overrides[]` 严格分轨）。
+3. **自动校验**：`workflow/report.py` 出报告前会自动运行 `tools/validate_report.py` 校验 `report.json`（含 `overrides[]` 与 `policy_overrides[]` 漏报交叉检查，如需跳过可传 `--skip-validate`）。

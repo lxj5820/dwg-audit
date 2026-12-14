@@ -26,8 +26,9 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 |---|---|---|
 | `tools/` | 全部执行脚本（转换、抽取、渲染、报告） | 改实现 |
 | `workflow/` | 流程编排 `run_all.py`、流程说明 | 改流程 |
-| `standards/` | **审图标准**：红线、打分、五金库 | 改判据 |
+| `standards/` | **审图标准**：红线、打分、五金库、局部口径覆盖 `overrides/` | 改判据 / 登记特批 |
 | `output/` | **输出标准**：报告字段、主题、版式 | 改报告 |
+| `docs/` | **一线文档**：设计部/审单部上手指南（`USER_GUIDE.md`）与误报/漏报反馈模板（`FEEDBACK_TEMPLATE.md`） | 改培训与反馈流程 |
 | `vendor/` | 转换器二进制：`cadcraft/`（53MB）+ `odacvt/`（ODA 27.1.0，70MB，需整目录保留） | 升级引擎 |
 | `samples/` | 回归样本 | 加用例 |
 
@@ -52,7 +53,7 @@ python tools/visual_verify.py "<工作目录>" --auto
 # 写完 report.json 后，一条命令出报告：校验 report.json → 自动标注 → 画框 → 出 HTML
 python workflow/report.py "<工作目录>" --out "<输出>.html"
 
-# 单独校验 report.json（铁律、红线编号、分数一致性、overrides[] 留痕）
+# 单独校验 report.json（铁律、红线编号、分数一致性、overrides[] 与 policy_overrides[] 留痕）
 python tools/validate_report.py "<工作目录>"
 
 # 一键跑合成 DXF 回归测试集
@@ -68,7 +69,7 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 ```
 
 常用参数：`--engine cadcraft|oda`、`--keep-ole`（不剥离）、`--resume`（跳过已有产物断点续跑）、`--force "客户姓名"`（分页锚点）、
-`--frames "x0,y0,x1,y1;..."`（手工给页框，最后手段）。
+`--frames "x0,y0,x1,y1;..."`（手工给页框，最后手段）、`--overrides-dir <目录>`、`--no-overrides`、`--as-of YYYY-MM-DD`。
 
 > **审图读取建议**：判定红线时优先读取精简版 `facts_summary.json` 与 `cabinets.json`，仅在需要核对某页原始文字坐标时再查阅完整 `facts.json`。遇到信息栏配对为空、视图缺失（含 `door_assumed: true` 需确认是否真带门）或联系方式归属存疑时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 并结合视觉复核，降低纯文本误判。
 
@@ -97,10 +98,12 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 | 判红线（R1–R10、R13–R16，**R8 已停用**；R9/R14 看 `facts.json.template`） | `standards/redlines.md` |
 | 查打叉作废区域（不复核） | `voids.json` + `standards/redlines.md`「不复核区域」 |
 | 打六组架构分数（A–E 五组计分共 100 分，35 个有效计分点；F 组仅检验不计分） | `standards/scoring.md` |
-| 核五金名称与产品库 | `standards/README.md` 末节 + `standards/hardware-library.json` |
-| 写 report.json | `output/report-schema.md` |
+| 核五金名称与产品库 | `standards/README.md`「五金名称库」+ `standards/hardware-library.json` |
+| 配置/查阅局部口径覆盖（特批放宽） | `standards/README.md`「局部口径覆盖」+ `standards/overrides/_template.json` |
+| 写 report.json（含 `policy_overrides[]` / `overrides[]` 双轨留痕） | `output/report-schema.md` |
 | 调报告配色与版式 | `output/README.md` |
 | 看视图完整性结论（按图纸名称跨页合并） | `view-integrity.md` + `view-integrity.json` |
+| 面向设计部/审单部的一线指南与反馈工单 | `docs/USER_GUIDE.md` + `docs/FEEDBACK_TEMPLATE.md` |
 | 发版、换产品库、查更新 | `workflow/MAINTAIN.md` |
 | 每个脚本吃什么吐什么 | `tools/README.md` |
 

@@ -20,7 +20,7 @@
   "score": 80,
   "verdict": "不合格",
   "action": "退回整改",
-  "line": "命中 2 条红线 · 一票否决（另 1 项值得表扬：联系方式已用占位符规避）",
+  "line": "命中 2 条红线 · 一票否决 · 含 1 项特批口径放宽（另 1 项值得表扬：联系方式已用占位符规避）",
   "scores": [
     { "name": "A 图框与页面", "get": 19, "max": 25, "note": "泛微图框可用；一框一柜；页码空",
       "items": [
@@ -43,7 +43,18 @@
       "problem": "订单编号为空，无法对应简道云单号", "fix": "填简道云订单编号" }
   ],
   "page_notes": { "1": ["第1页上方备料说明写在图框外"], "2": [] },
-  "manual": ["PDF 是否以 monochrome.ctb 输出", "尺寸内外口径是否统一"]
+  "manual": ["PDF 是否以 monochrome.ctb 输出", "尺寸内外口径是否统一"],
+  "policy_overrides": [
+    {
+      "id": "OVR-2026-EXAMPLE",
+      "title": "示例楼盘A 历史图框特批放宽",
+      "clauses": ["R9", "R14"],
+      "impact": "放行旧图框「示例历史图框-旧版」且豁免模板版本标记缺失",
+      "reason": "示例楼盘A 合同约定沿用既有历史图框体系，经工艺审批在有效期内放宽",
+      "approver": "审批人-工艺负责人",
+      "expires_at": "2027-03-01"
+    }
+  ]
 }
 ```
 
@@ -55,7 +66,7 @@
 - **不复核区域**：`voids.json` 里 `level: "strong"` 的页整页跳过（只有整页作废，没有局部作废）。这些页不进 `redlines[]` / `issues[]`，也不写进 `manual[]` —— 报告末尾已有独立的「不复核区域」章节，不要重复。
 - `score`：0–100 整数。红线命中也要给分，供诊断。
 - `verdict` / `action`：按 `scoring.md` 的分级表取值。
-- `line`：一句话摘要，放在英雄区副标题，写清红线条数 + 一个亮点或主因。
+- `line`：一句话摘要，放在英雄区副标题，写清红线条数 + 一个亮点或主因；**若本单生效了局部口径覆盖，必须在 `line` 中显性注明「含 N 项特批口径放宽」**。
 - `scores`：六组架构下固定输出 A–E 五行（A25 / B35 / C15 / D20 / E5，共 35 个有效计分点，`max` 之和 = 100）；F 组只检验不计分，不进 `scores[]`，只在 `issues[]` 出结论。
   - `note`：一句话依据，显示在横条下方（灰字）。
 - 报告里的分页图若出现“信息栏某栏空白”，先怀疑渲染而不是数据：`facts.json` 里有值、图上没有，就是 MTEXT 渲染被跳过，重跑 `render_pages.py` 即可（已内置修复）。
@@ -90,7 +101,11 @@
 - 有值得肯定的做法（如用占位符规避电话）写进 `line`，别只列问题。
 
 
-## 2.3.3 扩展字段（可选）
+## 扩展字段（可选 / 按需必填）
 
 - **`issues[].bbox` / `issues[].xy` / `issues[].marks`**：可直接透传精确 DXF 坐标或包围盒（如 `{"bbox": [x0, y0, x1, y1]}`），`auto_marks.py` 会优先按精确坐标画框，避免关键字模糊匹配。
-- **`overrides[]`**：视觉复核推翻机检结论时的留痕数组，每项建议包含 `{ "clause": "R13", "from": "机检原判", "to": "视觉复核结论", "reason": "改判依据", "image": "visual/page3_titleblock.png" }`；`build_html.py` 会在报告中自动渲染「机检 vs 复核差异」小节，`validate_report.py` 也会校验其结构。
+- **`overrides[]`（视觉复核推翻机检留痕）**：仅用于视觉复核人工改判机检结论时的留痕数组，每项必填 `{ "clause", "from", "to", "reason" }`（可选 `image` / `pages`）；`build_html.py` 会在报告中自动渲染「机检 vs 复核差异」小节，`validate_report.py` 也会校验其结构。
+- **`policy_overrides[]`（局部口径覆盖留痕）**：专用于 `standards/overrides/` 特批口径放宽的披露数组。
+  - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R14"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
+  - **强制留痕约束**：凡 `facts.json.active_overrides[]` 中存在 `applied_effects` 非空的条目（或 `cabinets.json[].override_ids` 非空），写 `report.json` 时**必须如实写入 `policy_overrides[]`**，并在 `report.json.line` 中显性注明「含 N 项特批口径放宽」。遗漏时 `validate_report.py` 默认报 warning，`--strict` 模式下直接阻断（error）。
+  - ⚠️ **严禁双数组混用**：`overrides[]` **只记「视觉复核推翻机检结论」**，`policy_overrides[]` **只记「`standards/overrides/` 局部口径覆盖」**，两者在 `validate_report.py` 与 HTML 报告中严格分轨渲染与校验，绝不可互塞。

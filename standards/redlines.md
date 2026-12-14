@@ -103,8 +103,8 @@
 | R6 | 单柜缺必需视图（俯视+立面+侧视；**带柜门的柜体另需结构图+剖面图**；橱柜不要求结构图）（**按柜判**） | 四 | **可** | `cabinets[].required` / `missing` / `complete` |
 | R7 | 异形柜缺剖视或放大图 | 四 | 部分 | `cabinets[].views` 是否含剖视图 |
 | ~~R8~~ | ~~客户原图未保留并叉掉~~ **（已停用）** | 二/四 | — | 无法机检，见下方说明 |
-| R9 | 未换泛微标准图框 | 二 | **可** | `template.frame_state`（`new` 通过 / `old` 命中） |
-| R10 | 原图标注未删除/沿用客户格式 | 二 | 部分 | `dim_layers_frame` 是否有 `YQ_DIM` |
+| R9 | 未换泛微标准图框 | 二 | **可** | `template.frame_state`（`new` 或特批 `allowed` 通过 / `old`、`none` 命中） |
+| R10 | 原图标注未删除/沿用客户格式 | 二 | 部分 | `dim_layers_frame` 与 `dim_layers_frame_override`（`facts_summary.json` 中为 `dimensions.in_frame_layers` 与 `dimensions.matched_layers`） |
 | R13 | 信息栏缺客户姓名/地址/图纸名称/订单编号；**订单编号只认 ZD-/BJ- + 6 位数字，其余格式一律命中（逐页判）** | 六 | **可** | `title_block[]`、`order_no.per_page` / `bad_pages` |
 | R14 | 未用泛微 CAD 模板 **2026.11.24** | 七 | **可** | `template.verdict`（`ok` 通过 / `模板版本过旧`、`未带版本标记` 命中） |
 | R15 | 信息栏未标注柜体材料颜色 | 六 | **可** | `key_info["柜体材料颜色"]` |
@@ -118,9 +118,12 @@
 
 | 情形 | `template.frame_state` | 判定 |
 |---|---|---|
-| 图框块 = `泛微图框-2026新` | `new` | R9 通过 |
-| 图框块 = `图框-泛微-赵诚1` 等旧块 | `old` | **命中 R9**（仍在用旧图框），`fix` 写「换用泛微图框-2026新」 |
-| 图内无任何「图框」块 | `none` | **命中 R9**（图框是线条画的） |
+| 图框块 = `泛微图框-2026新` | `new` | R9 通过（标准） |
+| 图框块命中 `standards/overrides/` 白名单 | `allowed` | **R9 通过（特批放行）**；须将对应 `override_id` 写入 `report.json.policy_overrides[]`，并在 `scores[A].note` 说明特批放行旧图框（A1 按特批口径评定，不按 0 分重罚） |
+| 图框块 = `图框-泛微-赵诚1` 等旧块（未特批） | `old` | **命中 R9**（仍在用旧图框），`fix` 写「换用泛微图框-2026新」 |
+| 图内无任何「图框」块 | `none` | **命中 R9**（图框是线条画的；**铁律：`none` 永不可放行**） |
+
+> **配置提示**：若业务特批某项目沿用历史旧图框，须在**同文件成对开启** `R9.allow_frame_blocks` 与 `R14.allow_missing_version_marker: true`（详见 `standards/README.md`「局部口径覆盖」），否则旧图框放行后仍会因无版本标记命中 R14。
 
 模板版本判定（**先过 R9 再看**，否则必然误判）：
 
@@ -380,6 +383,7 @@
 | `match` / `match_by: brand` | 值里出现的品牌在该类别 `brands` 中 | 铰链：图特 → 命中（图特有铰链） |
 | `match` / `match_by: product` | 值与其一产品核心名互为子串 | 拉手：LS8512 → 命中（LS8512拉手） |
 | `match` / `match_by: partial` | 值的字面 ≥70% 落在某产品核心名里 | 抽屉轨道：托底轨道 → 同类叫法，通过 |
+| `match` / `match_by: override` | 命中 `standards/overrides/` 特批品牌/产品白名单 | 特批通过（不命中 R16、C7 不扣分）；**须将对应 `override_id` 写入 `report.json.policy_overrides[]`**，勿与普通产品库命中混同而漏报 |
 | `spec_only` | 去掉数字/单位/规格词后不足 2 个字 | 气撑：45N → 转人工，不判不一致 |
 | `external` | 客户自备/甲供，不是产品库产品 | 碗篮1个：客户自备 → 不判 |
 | `hint` | 名称无对应，但该类别 `policy: "hint"` | 拉手：古铜圆球拉手 → 只提示 |
@@ -437,9 +441,9 @@ R16 五金同理：全单任意页信息栏里把五金名称写清即可，单�
   - **违规（命中 R5）**：跨柜同框未拆分——同一图框放两个及以上独立柜体或不同空间功能柜（主卧衣柜与次卧衣柜同框、鞋柜1与鞋柜2同框、餐边柜与玄关柜同框），不管图纸名称怎么合写，都判 R5。
   - **辅助排查**：单页实体数异常偏高、一页出现 2 套以上图框特征、或同一图纸名称覆盖 >4 页触发 `suspect_multi_cabinet: true`，只作人工/视觉复核线索，不得据此自动判 R5。
 - **R9 与 R14 常一起命中**：图框用线条绘制（`frame_block_names` 为空但图面有边框）说明未用标准块。
-- **R10 判据**：`dim_layers_frame`（只看图框内的标注）里若没有 `YQ_DIM`，基本可判沿用客户标注格式。原图区那几百条旧标注不算数，别用全局 `dim_layers`。
+- **R10 判据（防空数组误判）**：判 R10 需**同时查看** `dim_layers_frame` 与 `dim_layers_frame_override`（`facts_summary.json` 中展平为 `dimensions.in_frame_layers` 与 `dimensions.matched_layers` / `dimensions.overridden` / `dimensions.override_ids`）：若 `YQ_DIM` 在 `dim_layers_frame` 中，**或** `matched_layers` 非空且剩余 `dim_layers_frame` 为空 `[]`（或不含未放行的客户旧标注层），则 **R10 通过**并将对应 `override_id` 写入 `report.json.policy_overrides[]`；**切忌因剔除特批放行图层后 `dim_layers_frame == []` 而误判命中 R10**。原图区那几百条旧标注不算数，别用全局 `dim_layers`。
 - **R1 经销商名机检有限**：`门店信息` 正则只认「经销/代理/专卖店/门店/加盟/展厅」这类字眼，抓不到「某经销商」这种纯品牌名。所以 R1 实际是人工判：**只看图框内的图签抬头与图框内文字**，原图头部那块带 LOGO 的品牌区不判。
-- **字号（原 R11，现 E1，2.5 分）**：`h ≥ 60` 符合；`h < 60` 按达成度扣分（与 `audit.py` 的 `0 < h < 60` 同口径，`h == 60` 算合格）。**图框文字完全不检测** —— 栏名、栏值、设计信息 MTEXT、页码、日期、图框版权声明都带 `texts[].is_frame: true`，`audit.py` 已从 `small_text`、`height_dist`、`small_text_body` 和 `pages_analysis` 的 `small_*` 里全部剔除。用 `small_text_body_count` 计数。`scope.frame_small_text_count` 是「被豁免的图框小字条数」，只作记录，不能拿来扣分。图内工艺说明、就地标注仍要检测。
+- **字号（原 R11，现 E1，2.5 分）**：判 E1 前先看 `facts_summary.json` 的 `font.min_text_height`（`facts.json` 顶层亦有 `min_text_height`，存在时以该生效阈值为准，默认 `60`），`small_text_body_count` 已按生效阈值统计（`h ≥ min_text_height` 合格、`0 < h < min_text_height` 扣分）。若触发局部放宽（`min_text_height < 60`），**须写入 `report.json.policy_overrides[]` 并在 `scores[E].note` 注明「字高下限由 60 特批放宽至 X」**。**图框文字完全不检测** —— 栏名、栏值、设计信息 MTEXT、页码、日期、图框版权声明都带 `texts[].is_frame: true`，`audit.py` 已从 `small_text`、`height_dist`、`small_text_body` 和 `pages_analysis` 的 `small_*` 里全部剔除。`scope.frame_small_text_count` 是「被豁免的图框小字条数」，只作记录，不能拿来扣分。图内工艺说明、就地标注仍要检测。
 - **打印样式（原 R12，现 E2，1 分）**：DXF 无法判，只能查 PDF 属性；未提供 PDF 时按 50% 给分并在人工复核里注明。
 - **原图区的问题不进报告正文**：`contact_hits_original` / `other_hits_original` 里再扎眼的东西（经销商名、设计师手机号）也**不得**写进 `redlines[]` 或 `issues[]`，更不能因此扣分。要说明「本次未对原图区判定」，写进 `manual[]` 一句即可。
 - **制图栏电话是放行项，不是问题项**：`allowed: true` 的命中不要写进任何问题列表，可以写进报告亮点（「制图栏署名齐全，便于售后追溯」）。

@@ -11,13 +11,13 @@
 | `ole.py` | DXF（含 OLE） + 输出目录 | `ole/NN_<handle>.png` / `.bin` / `manifest.json` | dwg2dxf 内部调 |
 | `render_pages.py` | DXF + `img/` 目录 | `pageN.svg` × 四套配色、`pages.json` | run_all 第 2 步 |
 | `voids.py` | DXF + `pages.json` | `voids.json`（叉号 bbox / 覆盖页 / 分级） | run_all 第 3 步 |
-| `audit.py` | DXF + `pages.json` + `[--hw 产品库]` | `facts.json` | run_all 第 4 步 |
+| `audit.py` | DXF + `pages.json` + `[--hw]` + `[--overrides-dir/--no-overrides/--as-of]` | `facts.json`、`facts_summary.json`（含 `active_overrides[]` / `override_diagnostics[]`） | run_all 第 4 步 |
 | `page_analysis.py` | `facts.json` + 输出目录 | `pages_analysis.json`（每页带 `ole_count`）、`cabinets.json` | run_all 第 5 步 |
 | `ole_overlay.py` | 输出目录 | `ole_pages.json`（每页每个 OLE 的百分比矩形） | run_all 第 6 步 |
 | `auto_marks.py` | `report.json` + `facts.json` + `voids.json` | `marks.json`（从 issues 反推图面锚点） | report.py 第 1 步 |
 | `markup_issues.py` | 输出目录 + `marks.json` | `img/marked/*`，回写 `pages_analysis.json` | report.py 第 2 步 |
 | `build_html.py` | 输出目录 + `report.json` + 目标 HTML | 报告（`--single` 为单文件） | report.py 第 3 步 |
-| `validate_report.py` | 工作目录 + `[report.json]` | 校验 `report.json` 铁律、红线编号、分数一致性与 `overrides[]` | report.py 自动调 / 单独跑 |
+| `validate_report.py` | 工作目录 + `[report.json]` + `[--strict]` | 校验 `report.json` 铁律、红线编号、分数一致性、`overrides[]` 与 `policy_overrides[]` 漏报检查 | report.py 自动调 / 单独跑 |
 | `visual_verify.py` | 工作目录 + `--auto`（或页码） | `visual/*.png` + `visual/visual_checks.json`（供多模态复核） | 按需单独跑 |
 | `build_hw_library.py` | 产品明细 xlsx | `standards/hardware-library.json` | 换产品库时 |
 | `fetch_vendor.py` | `--check` / `--force` / `--offline-copy` | 按 `vendor/vendor.json` 补装转换器二进制到 cache | 缺转换器时 |
@@ -47,6 +47,7 @@
 |---|---|
 | `paginate.py` | 图框识别：重复大块 → 「图框」图层聚类 → 重复锚点文字 → 单页兜底 |
 | `themes.py` | SVG 换色与线宽锁定，四套配色都走它 |
+| `overrides.py` | 局部口径覆盖引擎：扫描 `standards/overrides/*.json`（忽略 `_` 开头文件），执行顶层键白名单/黑名单/有效期（Fail-Closed）/重复 ID 校验、5 维 `scope`（仅 `page>=1` 非作废页）匹配、优先级合并与柜级 R6 过滤，供 `audit.py` 与 `page_analysis.py` 调用 |
 
 ## 数据流
 
@@ -83,5 +84,5 @@ DWG ──dwg2dxf──> drawing.dxf ──render_pages──> pageN.svg + pages
 
 ## 2.3.3 新增脚本
 
-- **`tools/validate_report.py`**：校验 `report.json` 是否符合铁律（禁止第 0 页写入、禁用 R8/R11/R12、跳过作废页、五组分数与总分一致、校验可选 `overrides[]` 结构），`workflow/report.py` 默认自动调用。
+- **`tools/validate_report.py`**：校验 `report.json` 是否符合铁律（禁止第 0 页写入、禁用 R8/R11/R12、跳过作废页、五组分数与总分一致、校验 `overrides[]` 与 `policy_overrides[]` 结构并交叉检查生效局部覆盖是否漏报），`workflow/report.py` 默认自动调用。
 - **`tools/visual_verify.py`**：自动筛选存疑页（`--auto`）或按指定页/区域导出高清白底 PNG，输出 `visual/visual_checks.json` 供多模态模型二次视觉复核；支持上层通过 `run(doc, outdir, ...)` 传入已加载 `ezdxf` `doc` 对象免重复解析（依赖 `matplotlib`）。

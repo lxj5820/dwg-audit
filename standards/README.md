@@ -9,7 +9,7 @@
 | `redlines.md` | 红线（R1–R10、R13–R16）及机检映射，R8 已停用 | 改一条 = 改一票否决口径，报告结论可能整体翻转 |
 | `scoring.md` | 六组架构（A25/B35/C15/D20/E5 五组计分 + F 组仅检验不计分）、35 个有效计分点（原 37 条含 A3 停用与 F1 不计分）、达成度五档 | 改权重 = 历史分数不可比，需同步 `CHANGELOG.md` |
 | `hardware-library.json` | 11 类 352 项五金（品牌 / 产品名 / 别名 / policy） | 由脚本编译，**不要手工编辑** |
-| `overrides/` | 【排期中 · 当前版本暂未生效】按客户/项目的局部口径覆盖（已排期补齐代码读取实现） | 当前版本脚本不读该目录，请勿依赖；上线后按规范建目录使用 |
+| `overrides/` | **已上线**：按客户/项目/订单的局部口径覆盖（`*.json`，示例模板见 `_template.json`） | 仅放宽经审批的白名单条目，必须带到期日且报告强制留痕 |
 
 ## 判定与机检的分工
 
@@ -27,10 +27,10 @@
 | 字段 | 含义 |
 |---|---|
 | `frame_blocks` | 图内所有含「图框」字样的块名（实测新图框 `泛微图框-2026新`、旧图框 `图框-泛微-赵诚1`） |
-| `frame_state` | `new` / `old` / `none` → **R9：只有 `new` 通过** |
+| `frame_state` | `new` / `allowed` / `old` / `none` → **R9：`new`（标准）或 `allowed`（局部覆盖特批放行）通过；`old` / `none` 命中**（`none` 永不可放行） |
 | `version_markers` | 块内 `泛微-制图模板 YYYY.MM.DD更新` 提取出的全部版本号 |
-| `version` / `required_version` | 取到的最新版本 / 当前要求（**2026.11.24**） |
-| `verdict` | `ok` / `模板版本过旧` / `未带版本标记` / `旧图框` / `无图框块` → **R14 看这里** |
+| `version` / `required_version` | 取到的最新版本 / 当前要求（**2026.11.24**，可被 `R14.min_template_version` 局部放宽并保留 `raw_required_version`） |
+| `verdict` | `ok` / `模板版本过旧` / `未带版本标记` / `旧图框` / `无图框块` → **R14 看这里**（特批放行时为 `ok`，并附 `overridden: true`、`override_ids`、`raw_*` 双轨原值） |
 
 旧图框没有版本标记，所以先判 R9、再判 R14；顺序反了会把所有旧图框都报成「模板版本过旧」。
 
@@ -55,7 +55,7 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
 
 | state | 含义 | 对 R16 的影响 |
 |---|---|---|
-| `match` | 品牌/产品名命中（`match_by` = brand / product / partial） | 通过 |
+| `match` | 品牌/产品名命中（`match_by` = `brand` / `product` / `partial` / **`override`**） | 通过；`match_by: "override"` 属特批白名单放行，须将对应 `override_id` 写入 `policy_overrides[]` |
 | `spec_only` | 只写了规格（155°、全拉450），没有可核对的名称 | 不判不一致，转人工 |
 | `external` | 客户自备/甲供（「碗篮1个：客户自备」） | 不参与核对，不判 |
 | `hint` | 名称在库中无对应，但类别标了 `policy: "hint"` | **只提示，不判红**（拉手 / 衣通 / 挂衣钩） |
@@ -72,9 +72,58 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
 **`library.loaded: false` 时不要判 `name_mismatch`** —— 没加载到产品库就没有「不一致」可言，
 只能给 `need_confirm`，并在 `manual[]` 注明「五金名称未与产品库终核」。
 
+## 局部口径覆盖（`standards/overrides/`，已上线）
+
+> 引擎实现见 `tools/overrides.py`，示例模板见 `standards/overrides/_template.json`。本节是局部覆盖的**单一真相源**。
+
+### 1. 文件格式与安全加载（Fail-Closed / 单文件隔离）
+
+- **扫描路径**：默认读取 `standards/overrides/*.json`（忽略 `_` 开头文件，如 `_template.json`）；目录不存在、为空或传入 `--no-overrides` 时静默走主标准，不报错。
+- **格式契约**：纯 JSON 对象，`schema` 固定为 `"dwg-audit/override/1"`。
+- **顶层键白名单（防拼写 Fail-Open）**：顶层仅允许 `schema`、`id`、`title`、`enabled`、`priority`、`scope`、`rules`、`reason`、`approver`、`ticket`、`effective_from`、`expires_at`、`$comment`、`$schema`；出现任意未知键（如误拼 `enable`）直接拒载该文件。
+- **治理与有效期（强制到期失效）**：`id`、`title`、`approver`、`reason`（长度 ≥6）、`effective_from`、`expires_at` 均必填；日期必须严格为 `YYYY-MM-DD`（禁止缺失、`null`、空串、`"never"` 且 `expires_at ≥ effective_from`）。
+  - `as_of > expires_at` 自动失效恢复主标准（Fail-Closed），不静默生效，并在 `override_diagnostics[]` 记录 `status: "expired"` 与 `scope_matched_if_active` 提醒。
+  - 有效期超过 **180 天** 允许生效，但发 `long_ttl_warning` 告警，提醒缩短并复审。
+- **单文件隔离与重复 ID 拒载**：单个 JSON 语法错误、缺字段、命中黑名单或参数越界仅拒载该文件，不阻断主审图；目录内若出现重复 `id`，冲突文件**全部拒载**（`duplicate_id`）。
+
+### 2. 5 维 `scope` 匹配与铁律隔离
+
+`scope` 必须为非空对象（严禁全局通配），单规则内**跨维度 AND、同维度数组内 OR**：
+
+| 维度 | 权重 | 匹配方式与数据源 |
+|---|---|---|
+| `order_no` | `+100` | 精确匹配（大小写不敏感）非作废图框页订单号 |
+| `customer` | `+40` | 子串匹配非作废图框页客户姓名与原始文件名 |
+| `project` | `+40` | 子串匹配非作废图框页地址/项目/楼盘与原始文件名 |
+| `order_prefix` | `+20` | 前缀匹配非作废图框页订单号 |
+| `cabinet_keywords` | `+10` | 子串匹配非作废图框页图纸名称；对 R6 在 `page_analysis.py` 内按柜级精准生效 |
+
+- **铁律隔离**：匹配上下文严格只读 `page >= 1` 且非作废页的 `title_block` / `order_no` / 图纸名称与原始文件名，**严禁读取 `page == 0` 原图区或作废页**。
+- **优先级与合并**：命中规则按 `特异性权重降序 > priority 降序 > effective_from 降序 > id 字典序升序` 排序。集合类规则取并集并各自保留来源 `override_id`；标量类（`R14.min_template_version`、`R14.allow_missing_version_marker`、`R6.section_substitutes_side`、`E1.min_text_height`）高优胜出、低优记 `shadowed_by`。
+
+### 3. 不可突破黑名单 vs 允许白名单
+
+- **不可突破黑名单（任何配置直接拒载）**：
+  1. 三条铁律范围边界（原图区 `page == 0`、打叉作废页）；
+  2. 红线 `R1`、`R2`、`R3`、`R4`、`R15`；
+  3. 评分权重、及格线与一票否决闸门（及各白名单规则内的 `disable`/`skip`/`allow_none`/`allow_empty` 等越权子键）。
+- **允许白名单（仅以下 8 项键）**：
+  - `R9`：`allow_frame_blocks`（允许的旧图框块名列表；`frame_state == "none"` 永不可放行）；
+  - `R14`：`min_template_version`（`YYYY.MM.DD`）、`allow_missing_version_marker`（`bool`；设为 `true` 时**必须同文件成对配置非空 `R9.allow_frame_blocks`**）；
+  - `R13`：`extra_order_patterns`（`[{regex, label}]`，正则长度 ≤120，禁止匹配空串/纯空白及 ReDoS 风险模式）；
+  - `R16`：`extra_brands`、`extra_products`（按五金类别映射）、`hint_categories`（临时降级为提示的类别）；
+  - `R6`：`exempt_views`（仅限 `结构图`/`剖面图`/`侧视图` 子集，**严禁免除俯视图/立面图**，且 `scope` 须至少含 `cabinet_keywords`/`order_no`/`project` 之一）、`force_no_door_keywords`、`section_substitutes_side`（`bool`）；
+  - `R10`：`extra_allowed_dim_layers`（额外放行的图框内标注图层列表）；
+  - `E1`：`min_text_height`（数值，须在闭区间 `[40, 60]` 内）；
+  - `notes_for_reviewer`（字符串列表，供审图复核参考）。
+
+### 4. 双轨留痕要求
+
+凡 `facts.json.active_overrides[]` 中有 `applied_effects` 非空条目（或 `cabinets[].override_ids` 非空），写 `report.json` 时**必须披露到 `policy_overrides[]`**（与视觉复核 `overrides[]` 严格分轨，详见 `output/report-schema.md`），并在 `line` 摘要中显性注明特批放宽项数。
+
 ## 改判据的规矩
 
 1. 先改 `standards/`，再跑一遍同一份图，比对 `report.json` 的差异
 2. 判据变更必须写进 `CHANGELOG.md`，注明「口径变更」还是「笔误修正」
 3. 不要让 `tools/` 里的正则替你做判断。脚本可以给 `state`，但 `命中/不命中` 由你按条文定
-4. `overrides/` 局部口径覆盖能力已排期补齐代码实现，当前版本暂未生效；上线后其覆盖规则优先级高于主文件，并须写明生效范围与到期时间。
+4. 局部客户/项目放宽一律走 `standards/overrides/`（按上节治理规范登记 `scope`、审批人与到期日），不得直接放宽主文件标准。
