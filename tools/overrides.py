@@ -34,6 +34,23 @@ SCOPE_WEIGHTS = {
 }
 ALLOWED_SCOPE_KEYS = set(SCOPE_WEIGHTS.keys())
 
+ALLOWED_TOP_KEYS = {
+    "schema",
+    "id",
+    "title",
+    "enabled",
+    "priority",
+    "scope",
+    "rules",
+    "reason",
+    "approver",
+    "ticket",
+    "effective_from",
+    "expires_at",
+    "$comment",
+    "$schema",
+}
+
 ALLOWED_RULE_KEYS = {
     "R9", "R14", "R13", "R16", "R6", "R10", "E1", "notes_for_reviewer",
 }
@@ -334,6 +351,13 @@ def _validate_rule_object(obj, filename):
     if not isinstance(obj, dict):
         return False, None, "not_object", "JSON 根节点必须是对象", 0
 
+    # 0. 顶层允许键白名单校验（Fail-Closed：防止误拼如 "enable": false 静默按默认 enabled=true 生效）
+    unknown_top = sorted(str(k) for k in obj if k not in ALLOWED_TOP_KEYS)
+    if unknown_top:
+        return False, None, "unknown_top_key", (
+            "顶层含未知键 %s，仅允许 %s" % (unknown_top, sorted(ALLOWED_TOP_KEYS))
+        ), 0
+
     # 1. 必填治理字段
     if obj.get("schema") != SCHEMA_VERSION:
         return False, None, "invalid_schema", (
@@ -356,6 +380,13 @@ def _validate_rule_object(obj, filename):
     priority = obj.get("priority", 0)
     if isinstance(priority, bool) or not isinstance(priority, (int, float)):
         return False, None, "invalid_priority", "priority 必须为数值（非布尔）", 0
+
+    # 可选元数据字段基本类型兼容性校验（允许字符串或 null）
+    for opt_field in ("ticket", "$comment", "$schema"):
+        if opt_field in obj and obj[opt_field] is not None and not isinstance(obj[opt_field], str):
+            return False, None, "invalid_optional_field", (
+                "可选字段 %s 必须为字符串或 null" % opt_field
+            ), 0
 
     # 有效期严格校验（禁止缺失 / null / 空串 / "never"）
     raw_eff = obj.get("effective_from")
