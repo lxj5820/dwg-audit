@@ -14,6 +14,7 @@
 - **文档与版本同步**（`SKILL.md`、`workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`、`manifest.json`）：
   - `SKILL.md`「启动检查」全面切为 `--auto` 自动静默升级策略（升级后重新读取新版 `SKILL.md` 与 `standards/` 直接进入审图，明确一次会话仅开工前跑一次与关闭方式）；
   - 同步更新 `workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`（适用版本升至 v2.4.2）及三处版本号至 `2.4.2`。
+- **口径变更 · 取消安装地址省/市检查并禁输出无效 R3 说明**（`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：安装地址填清楼盘/具体地址即算齐全，不再检查省/市前缀、不扣 C1；R3 仅在展厅单判定，普通订单直接跳过，严禁在 `issues[]`、`scores[].note`、`manual[]` 或 `line` 中输出「未写省/市」「普通订单不判 R3」类说明。
 - **回归测试扩充**（`tests/test_regression.py`）：新增 `update_skill --auto` 全分支（护栏、占位域名拦截、回滚清残骸、POSIX symlink 等）27 项断言，总计 **404/404 全部通过**。
 
 ## 2.4.1 — 2026-12-14
