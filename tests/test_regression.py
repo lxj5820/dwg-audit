@@ -4563,6 +4563,132 @@ def test_update_auto_error_rollback_and_timeouts():
           "AUTO-5c 占位地址 example.com 在发网前即拦截并返回 skipped_error，原目录完好无损",
           "inproc=%r rc=%r ok=%r obj=%r err=%r" % (inproc5c, rc5c1, ok5c1, obj5c1, err5c1))
 
+    # 5c-1b：显式 --manifest-url（https/http）与 DWG_AUDIT_MANIFEST_URL 占位域名统一本地拦截（不发外网请求）
+    placeholder_https = "https://example.com/dwg-audit/manifest.json"
+    placeholder_http = "http://example.com/dwg-audit/manifest.json"
+    install5c_exp = _upd_make_install_dir(
+        Path(d5) / "case_5c_explicit_placeholder",
+        version="2.4.1",
+        manifest_url=bad_sha_uri,
+        user_meta={"user": "5c1b-用户", "keep": True},
+    )
+    snap5c_exp = _upd_snapshot_dir(install5c_exp)
+
+    # 进程内 mock fetch_bytes / urlopen，验证 --auto / --check / --update / fetch_bytes 全部在本地拦截
+    inproc_ph_results = []
+    saved_env5cb = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    try:
+        os.environ.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        local5cb = us.read_json(us.local_manifest_path(install5c_exp))
+        with mock.patch.object(us.urllib.request, "urlopen",
+                               side_effect=AssertionError("placeholder must never call urlopen")):
+            with mock.patch.object(us, "fetch_bytes",
+                                   side_effect=AssertionError("placeholder must not reach fetch_bytes")):
+                for url_cand in (placeholder_https, placeholder_http):
+                    a_auto = us.build_parser().parse_args([
+                        "--auto", "--install-dir", str(install5c_exp), "--manifest-url", url_cand,
+                    ])
+                    res_a = us.do_auto_update(a_auto, install5c_exp, local5cb)
+                    inproc_ph_results.append(("auto:" + url_cand, res_a.get("status"), res_a.get("error") or ""))
+
+                    for flag_list, tag in (
+                        (["--check", "--install-dir", str(install5c_exp), "--manifest-url", url_cand], "check"),
+                        (["--update", "--yes", "--install-dir", str(install5c_exp), "--manifest-url", url_cand], "update"),
+                    ):
+                        a_mode = us.build_parser().parse_args(flag_list)
+                        try:
+                            if tag == "check":
+                                us.do_check(a_mode, install5c_exp, local5cb)
+                            else:
+                                us.do_update(a_mode, install5c_exp, local5cb)
+                            inproc_ph_results.append((tag + ":" + url_cand, "no_error", ""))
+                        except us.UpdateError as exc:
+                            inproc_ph_results.append((tag + ":" + url_cand, "UpdateError", str(exc)))
+
+                # 环境变量 DWG_AUDIT_MANIFEST_URL 同样拦截
+                os.environ["DWG_AUDIT_MANIFEST_URL"] = placeholder_https
+                a_env = us.build_parser().parse_args(["--auto", "--install-dir", str(install5c_exp)])
+                res_env = us.do_auto_update(a_env, install5c_exp, local5cb)
+                inproc_ph_results.append(("env_auto", res_env.get("status"), res_env.get("error") or ""))
+                os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+
+            # 直接调用 fetch_bytes（例如 package_url 指向 example.com）也在本地拦截，绝不触达 urlopen
+            for url_cand in (placeholder_https, placeholder_http):
+                try:
+                    us.fetch_bytes(url_cand, 5)
+                    inproc_ph_results.append(("fetch:" + url_cand, "no_error", ""))
+                except us.UpdateError as exc:
+                    inproc_ph_results.append(("fetch:" + url_cand, "UpdateError", str(exc)))
+    finally:
+        for k, v in saved_env5cb.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    check(all(
+        (st == "skipped_error" if k.startswith(("auto:", "env_auto")) else st == "UpdateError")
+        and "占位地址" in msg
+        for k, st, msg in inproc_ph_results
+    ) and len(inproc_ph_results) == 9,
+          "AUTO-5c-exp 进程内验证 --manifest-url(https/http)、DWG_AUDIT_MANIFEST_URL 及 fetch_bytes 全部本地拦截占位域名且绝不触网",
+          "results=%r" % (inproc_ph_results,))
+
+    # 真实 CLI 子进程验证 --auto / --check / --update 对 https/http example.com 的拦截行为
+    rc5c_https, obj5c_https, ok5c_https, out5c_https, err5c_https = _upd_run_auto_cli(
+        install5c_exp, ["--manifest-url", placeholder_https]
+    )
+    rc5c_http, obj5c_http, ok5c_http, out5c_http, err5c_http = _upd_run_auto_cli(
+        install5c_exp, ["--manifest-url", placeholder_http]
+    )
+    rc5c_env, obj5c_env, ok5c_env, out5c_env, err5c_env = _upd_run_auto_cli(
+        install5c_exp, env_overrides={"DWG_AUDIT_MANIFEST_URL": placeholder_https}
+    )
+    check(rc5c_https == 0 and ok5c_https and err5c_https == ""
+          and isinstance(obj5c_https, dict) and obj5c_https.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_https.get("error") or "")
+          and rc5c_http == 0 and ok5c_http and err5c_http == ""
+          and isinstance(obj5c_http, dict) and obj5c_http.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_http.get("error") or "")
+          and rc5c_env == 0 and ok5c_env and err5c_env == ""
+          and isinstance(obj5c_env, dict) and obj5c_env.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_env.get("error") or "")
+          and _upd_snapshot_dir(install5c_exp) == snap5c_exp,
+          "AUTO-5c-exp CLI --auto 传入 --manifest-url(https/http example.com) 与 DWG_AUDIT_MANIFEST_URL 均本地拦截返回 skipped_error(rc=0)",
+          "https=(%r,%r,%r) http=(%r,%r,%r) env=(%r,%r,%r)" % (
+              rc5c_https, obj5c_https, err5c_https,
+              rc5c_http, obj5c_http, err5c_http,
+              rc5c_env, obj5c_env, err5c_env))
+
+    update_py_cli = os.path.join(ROOT, "tools", "update_skill.py")
+    cli_env_ph = os.environ.copy()
+    cli_env_ph.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+    cli_env_ph.pop("DWG_AUDIT_MANIFEST_URL", None)
+    cli_env_ph["PYTHONUTF8"] = "1"
+    cli_env_ph["PYTHONIOENCODING"] = "utf-8"
+    cp_chk_ph = subprocess.run(
+        [sys.executable, update_py_cli, "--check", "--install-dir", str(install5c_exp),
+         "--manifest-url", placeholder_https],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, env=cli_env_ph, timeout=15,
+    )
+    cp_upd_ph = subprocess.run(
+        [sys.executable, update_py_cli, "--update", "--yes", "--install-dir", str(install5c_exp),
+         "--manifest-url", placeholder_http],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, env=cli_env_ph, timeout=15,
+    )
+    check(cp_chk_ph.returncode == 1 and "占位地址" in cp_chk_ph.stderr
+          and cp_upd_ph.returncode == 1 and "占位地址" in cp_upd_ph.stderr
+          and _upd_snapshot_dir(install5c_exp) == snap5c_exp,
+          "AUTO-5c-exp CLI --check/--update 传入 --manifest-url(https/http example.com) 均本地拒绝(rc=1)且不改目录",
+          "chk=(%r,%r) upd=(%r,%r)" % (cp_chk_ph.returncode, cp_chk_ph.stderr,
+                                       cp_upd_ph.returncode, cp_upd_ph.stderr))
+
     # 5c-2：不可达本地 file:// 路径
     unreach_uri = (Path(d5) / "missing_dir" / "manifest.json").resolve().as_uri()
     install5c2 = _upd_make_install_dir(
@@ -4594,14 +4720,19 @@ def test_update_auto_error_rollback_and_timeouts():
         package_url=mismatch_zip.resolve().as_uri(),
         sha256=mismatch_sha,
     )
+    install5d_parent = Path(d5) / "case_5d_rollback"
     install5d = _upd_make_install_dir(
-        Path(d5) / "case_5d_rollback",
+        install5d_parent,
         version="2.4.1",
         manifest_url=mismatch_uri,
         user_meta={"user": "5d-回滚用户", "items": [1, 2, 3]},
         extra_files={"orig_5d.txt": "intact-after-rollback"},
     )
+    sibling5d = install5d_parent / "other-skill"
+    sibling5d.mkdir(parents=True, exist_ok=True)
+    (sibling5d / "SKILL.md").write_text("# unrelated sibling skill\n", encoding="utf-8")
     snap5d = _upd_snapshot_dir(install5d)
+    snap5d_sib = _upd_snapshot_dir(sibling5d)
     rc5d, obj5d, ok5d, out5d, err5d = _upd_run_auto_cli(install5d)
     check(rc5d == 0 and ok5d and "Traceback" not in out5d + err5d
           and isinstance(obj5d, dict)
@@ -4618,6 +4749,70 @@ def test_update_auto_error_rollback_and_timeouts():
           "AUTO-5d 回滚后原安装目录全部文件（含 _user_meta.json）与版本号 2.4.1 完好无损",
           "ver=%r exists_wrong=%r" % (us.read_local_version(install5d),
                                       (install5d / "wrong_ver_file.txt").exists()))
+
+    leftovers5d = [
+        n for n in os.listdir(install5d_parent)
+        if n.startswith(("dwg-audit.bak-", "dwg-audit.old-", "dwg-audit.failed-",
+                         ".dwg-audit-download-", ".dwg-audit-stage-"))
+    ]
+    check(leftovers5d == [] and _upd_snapshot_dir(sibling5d) == snap5d_sib,
+          "AUTO-5d 回滚后自动清理父目录内 .bak-/.failed-/.old- 残骸且不触碰同级无关技能目录",
+          "leftovers=%r parent_entries=%r" % (leftovers5d, os.listdir(install5d_parent)))
+
+    # 5d-2：传入 --no-clean 时，回滚后原目录完好且按约定保留 .bak-/.failed- 残骸供排查
+    install5d_nc_parent = Path(d5) / "case_5d_rollback_noclean"
+    install5d_nc = _upd_make_install_dir(
+        install5d_nc_parent,
+        version="2.4.1",
+        manifest_url=mismatch_uri,
+        user_meta={"user": "5d-nc-用户", "keep": True},
+        extra_files={"orig_5d_nc.txt": "intact-nc"},
+    )
+    snap5d_nc = _upd_snapshot_dir(install5d_nc)
+    rc5d_nc, obj5d_nc, ok5d_nc, out5d_nc, err5d_nc = _upd_run_auto_cli(install5d_nc, ["--no-clean"])
+    nc_entries = os.listdir(install5d_nc_parent)
+    has_bak_nc = any(n.startswith("dwg-audit.bak-") for n in nc_entries)
+    has_failed_nc = any(n.startswith("dwg-audit.failed-") for n in nc_entries)
+    check(rc5d_nc == 0 and ok5d_nc and "Traceback" not in out5d_nc + err5d_nc
+          and isinstance(obj5d_nc, dict)
+          and obj5d_nc.get("status") == "skipped_error"
+          and _upd_snapshot_dir(install5d_nc) == snap5d_nc
+          and us.read_local_version(install5d_nc) == "2.4.1"
+          and has_bak_nc and has_failed_nc,
+          "AUTO-5d --no-clean 回滚后原目录保持 2.4.1 完好且按约定保留 .bak-/.failed- 残骸不清理",
+          "rc=%r obj=%r entries=%r" % (rc5d_nc, obj5d_nc, nc_entries))
+
+    # 5d-3：回滚清理自身抛出异常时由 try/except 兜底，绝不影响 skipped_error 返回
+    install5d_guard = _upd_make_install_dir(
+        Path(d5) / "case_5d_clean_guard",
+        version="2.4.1",
+        manifest_url=mismatch_uri,
+        user_meta={"user": "5d-guard-用户"},
+    )
+    snap5d_guard = _upd_snapshot_dir(install5d_guard)
+    saved_env5dg = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    try:
+        os.environ.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        args5dg = us.build_parser().parse_args(["--auto", "--install-dir", str(install5d_guard)])
+        local5dg = us.read_json(us.local_manifest_path(install5d_guard))
+        with mock.patch.object(us, "cleanup_old_versions", side_effect=RuntimeError("mock cleanup failure")):
+            res5dg = us.do_auto_update(args5dg, install5d_guard, local5dg)
+    finally:
+        for k, v in saved_env5dg.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    check(isinstance(res5dg, dict)
+          and res5dg.get("status") == "skipped_error"
+          and "回滚" in (res5dg.get("error") or "")
+          and _upd_snapshot_dir(install5d_guard) == snap5d_guard,
+          "AUTO-5d 回滚路径 cleanup_old_versions 抛异常时由 try/except 兜底，不影响 skipped_error 返回",
+          "res=%r" % (res5dg,))
 
     # --- 组 6：resolve_timeouts ---
     parser = us.build_parser()

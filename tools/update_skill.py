@@ -121,12 +121,29 @@ def normalize_url(value: str) -> str:
     return value
 
 
+def is_placeholder_url(url: str) -> bool:
+    """判断 URL 是否仍指向占位域名（如 example.com 及其子域），对 http/https 及无协议写法均生效。"""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urllib.parse.urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "file":
+        return False
+    if scheme in ("http", "https"):
+        host = (parsed.hostname or "").lower()
+        return host == PLACEHOLDER_HOST or host.endswith("." + PLACEHOLDER_HOST)
+    if Path(raw).expanduser().exists():
+        return False
+    return PLACEHOLDER_HOST in raw.lower()
+
+
 def fetch_bytes(url: str, timeout: int) -> Tuple[bytes, str]:
     url = normalize_url(url)
+    if is_placeholder_url(url):
+        raise UpdateError("下载地址仍是占位地址（%s），请先替换成真实 HTTPS 地址" % url)
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https", "file"):
-        if PLACEHOLDER_HOST in url:
-            raise UpdateError("manifest_url 仍是占位地址，请先替换成真实 HTTPS 地址")
         raise UpdateError("不支持的 URL 协议：%s" % (parsed.scheme or "空"))
     req = urllib.request.Request(
         url,
@@ -407,20 +424,28 @@ def resolve_timeouts(args: argparse.Namespace, auto: bool = False) -> Tuple[int,
 
 
 def choose_manifest_url(args: argparse.Namespace, local: Dict[str, Any]) -> str:
-    explicit = getattr(args, "manifest_url", None) or os.environ.get("DWG_AUDIT_MANIFEST_URL")
-    if explicit:
-        return explicit.strip()
-    configured = (local.get("update") or {}).get("manifest_url")
-    if not configured:
+    explicit_arg = (getattr(args, "manifest_url", None) or "").strip()
+    explicit_env = (os.environ.get("DWG_AUDIT_MANIFEST_URL") or "").strip()
+    if explicit_arg:
+        url = explicit_arg
+        source = "--manifest-url"
+    elif explicit_env:
+        url = explicit_env
+        source = "DWG_AUDIT_MANIFEST_URL"
+    else:
+        configured = str((local.get("update") or {}).get("manifest_url") or "").strip()
+        if not configured:
+            raise UpdateError(
+                "未配置云端清单地址。请在 manifest.json 的 update.manifest_url 写入真实地址，"
+                "或用 --manifest-url / DWG_AUDIT_MANIFEST_URL 指定"
+            )
+        url = configured
+        source = "manifest.json 中的 update.manifest_url"
+    if is_placeholder_url(url):
         raise UpdateError(
-            "未配置云端清单地址。请在 manifest.json 的 update.manifest_url 写入真实地址，"
-            "或用 --manifest-url / DWG_AUDIT_MANIFEST_URL 指定"
+            "%s 仍是占位地址（%s），请先替换为真实 HTTPS 地址" % (source, url)
         )
-    if PLACEHOLDER_HOST in configured:
-        raise UpdateError(
-            "manifest.json 中的 update.manifest_url 仍是占位地址，请先替换为真实 HTTPS 地址"
-        )
-    return configured
+    return url
 
 
 def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]) -> Dict[str, Any]:
@@ -648,7 +673,17 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
             if stage is not None and stage.exists():
                 shutil.rmtree(stage, ignore_errors=True)
     except Exception as exc:
-        # 护栏 5：任何失败一律静默降级，不阻断审图
+        # 护栏 5：任何失败一律静默降级，不阻断审图；
+        # 确认原安装目录完好且未传 --no-clean 时，best-effort 清理回滚遗留的 .bak-/.old-/.failed- 残骸
+        try:
+            if (
+                not getattr(args, "no_clean", False)
+                and install_dir.is_dir()
+                and (install_dir / "SKILL.md").is_file()
+            ):
+                cleanup_old_versions(install_dir, keep=0)
+        except Exception:
+            pass
         return {
             "status": "skipped_error",
             "local_version": local_version,
