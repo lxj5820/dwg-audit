@@ -4,8 +4,10 @@
 用法：
   python tools/update_skill.py --check
   python tools/update_skill.py --update --yes
+  python tools/update_skill.py --auto
 
 环境变量 DWG_AUDIT_MANIFEST_URL 可覆盖本地 manifest.json 中的云端清单地址。
+环境变量 DWG_AUDIT_NO_AUTO_UPDATE=1 可彻底关闭 --auto 自动更新。
 也可显式传 --manifest-url（支持 http/https/file:// 或本地路径，便于离线演练）。
 
 云端 manifest.json 约定：
@@ -27,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.parse
@@ -41,6 +44,10 @@ ROOT_PREFIX = SKILL_NAME + "/"
 VERSION_RE = re.compile(r"(?im)^version:\s*[\"']?v?([0-9]+(?:\.[0-9]+)*)[\"']?\s*$")
 PRESERVE_DEFAULT: List[str] = ["_user_meta.json"]
 PLACEHOLDER_HOST = "example.com"
+DEFAULT_TIMEOUT = 30
+AUTO_CHECK_TIMEOUT = 10
+AUTO_DOWNLOAD_TIMEOUT = 120
+ENV_NO_AUTO_UPDATE = "DWG_AUDIT_NO_AUTO_UPDATE"
 
 
 class UpdateError(Exception):
@@ -197,7 +204,7 @@ def validate_zip(zip_path: Path) -> None:
                     raise UpdateError("安装包含绝对路径成员：%s" % info.filename)
                 if ".." in parts:
                     raise UpdateError("安装包含路径穿越成员：%s" % info.filename)
-                if getattr(info, "is_symlink", lambda: False)():
+                if getattr(info, "is_symlink", lambda: False)() or stat.S_ISLNK(info.external_attr >> 16):
                     raise UpdateError("安装包含符号链接成员：%s" % info.filename)
                 if info.is_dir():
                     continue
@@ -286,7 +293,11 @@ def replace_install_dir(
     except Exception as exc:
         raise UpdateError("更新前备份失败，未改动原目录：%s（%s）" % (backup, exc)) from exc
 
-    kept = preserve_files(install_dir, extracted, preserve)
+    try:
+        kept = preserve_files(install_dir, extracted, preserve)
+    except Exception:
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
     old_hold = unique_path(parent / ("%s.old-%s" % (install_dir.name, stamp)))
 
     try:
@@ -380,8 +391,23 @@ def cleanup_old_versions(install_dir: Path, keep: int = 0) -> Dict[str, Any]:
             "failed": failed, "removed_mb": round(freed, 1)}
 
 
+def resolve_timeouts(args: argparse.Namespace, auto: bool = False) -> Tuple[int, int]:
+    """返回 (检查 manifest 超时秒数, 下载 zip 超时秒数)。
+
+    常规模式默认 (30, 30)；--auto 模式未显式指定 --timeout 时默认 (10, 120)，
+    避免断网/弱网时卡住开工同时给大包下载留足时间；显式传 --timeout N 时尊重用户设置。
+    """
+    raw = getattr(args, "timeout", None)
+    if raw is not None:
+        t = max(int(raw), 1)
+        return t, t
+    if auto:
+        return AUTO_CHECK_TIMEOUT, AUTO_DOWNLOAD_TIMEOUT
+    return DEFAULT_TIMEOUT, DEFAULT_TIMEOUT
+
+
 def choose_manifest_url(args: argparse.Namespace, local: Dict[str, Any]) -> str:
-    explicit = args.manifest_url or os.environ.get("DWG_AUDIT_MANIFEST_URL")
+    explicit = getattr(args, "manifest_url", None) or os.environ.get("DWG_AUDIT_MANIFEST_URL")
     if explicit:
         return explicit.strip()
     configured = (local.get("update") or {}).get("manifest_url")
@@ -400,7 +426,8 @@ def choose_manifest_url(args: argparse.Namespace, local: Dict[str, Any]) -> str:
 def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]) -> Dict[str, Any]:
     local_version = str(local.get("version") or read_local_version(install_dir))
     manifest_url = choose_manifest_url(args, local)
-    data, final_url = fetch_bytes(manifest_url, args.timeout)
+    check_timeout, _ = resolve_timeouts(args, auto=False)
+    data, final_url = fetch_bytes(manifest_url, check_timeout)
     remote = parse_remote_manifest(data)
     remote_version = str(remote["version"])
     cmp = compare_versions(local_version, remote_version)
@@ -423,9 +450,11 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
     if not args.yes and not args.force:
         raise UpdateError("实际更新需要显式加 --yes（仅检查请用 --check）")
 
+    quiet = bool(getattr(args, "quiet", False))
+    check_timeout, download_timeout = resolve_timeouts(args, auto=False)
     local_version = str(local.get("version") or read_local_version(install_dir))
     manifest_url = choose_manifest_url(args, local)
-    data, final_url = fetch_bytes(manifest_url, args.timeout)
+    data, final_url = fetch_bytes(manifest_url, check_timeout)
     remote = parse_remote_manifest(data)
     remote_version = str(remote["version"])
 
@@ -450,8 +479,9 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
     zip_path = Path(tmp_name)
     stage: Optional[Path] = None
     try:
-        print("下载安装包：%s" % package_url)
-        payload, _ = fetch_bytes(package_url, args.timeout)
+        if not quiet:
+            print("下载安装包：%s" % package_url)
+        payload, _ = fetch_bytes(package_url, download_timeout)
         zip_path.write_bytes(payload)
 
         if expected_sha:
@@ -462,7 +492,8 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
                 )
         else:
             actual_sha = sha256_file(zip_path)
-            print("警告：云端清单未提供 sha256，当前仅记录实际值 %s" % actual_sha)
+            if not quiet:
+                print("警告：云端清单未提供 sha256，当前仅记录实际值 %s" % actual_sha)
 
         validate_zip(zip_path)
         stage, extracted = extract_zip(zip_path, parent)
@@ -487,13 +518,14 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
             else:
                 result["backup_removed"] = True     # 默认不留备份，result.backup 仅作记录
             result["cleanup"] = clean
-            if clean.get("removed"):
-                print("已清理 %d 个旧版本目录（释放约 %.1f MB）"
-                      % (len(clean["removed"]), clean.get("removed_mb") or 0.0))
-            if clean.get("failed"):
-                print("警告：%d 个旧目录删不掉（可能被占用），可手动删：" % len(clean["failed"]))
-                for f in clean["failed"]:
-                    print("  - %s" % f["path"])
+            if not quiet:
+                if clean.get("removed"):
+                    print("已清理 %d 个旧版本目录（释放约 %.1f MB）"
+                          % (len(clean["removed"]), clean.get("removed_mb") or 0.0))
+                if clean.get("failed"):
+                    print("警告：%d 个旧目录删不掉（可能被占用），可手动删：" % len(clean["failed"]))
+                    for f in clean["failed"]:
+                        print("  - %s" % f["path"])
         return result
     finally:
         zip_path.unlink(missing_ok=True)
@@ -501,16 +533,144 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
             shutil.rmtree(stage, ignore_errors=True)
 
 
+def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]) -> Dict[str, Any]:
+    """自动静默升级（含 5 条安全护栏），永不抛异常，始终返回结构化结果字典。
+
+    护栏顺序：
+      1. 环境变量 DWG_AUDIT_NO_AUTO_UPDATE=1 → skipped_disabled（不联网、不改文件）
+      2. 本地 manifest.json 中 update.auto_update=false → skipped_disabled（不联网、不改文件）
+      3. install_dir 含 .git → skipped_git_repo（保护本地开发仓库，不联网、不改文件）
+      4. 云端检查与安全静默升级（强制 SHA256、validate_zip、备份保留与原子替换、回滚、旧目录清理）
+      5. 任何异常一律捕获降级 → skipped_error（保持原目录完好、不阻断审图）
+    """
+    install_dir = Path(install_dir)
+    local_cfg: Dict[str, Any] = local if isinstance(local, dict) else {}
+    local_version = ""
+    try:
+        if local_cfg.get("version"):
+            local_version = str(local_cfg["version"])
+        else:
+            local_version = read_local_version(install_dir)
+    except Exception:
+        local_version = str(local_cfg.get("version") or "")
+
+    try:
+        # 护栏 1：环境变量总开关
+        if os.environ.get(ENV_NO_AUTO_UPDATE, "").strip() == "1":
+            return {
+                "status": "skipped_disabled",
+                "local_version": local_version,
+                "reason": "%s=1" % ENV_NO_AUTO_UPDATE,
+            }
+
+        # 护栏 2：本地配置开关（缺省默认 True，仅显式 False 关闭）
+        update_cfg = local_cfg.get("update") if isinstance(local_cfg.get("update"), dict) else {}
+        if update_cfg.get("auto_update", True) is False:
+            return {
+                "status": "skipped_disabled",
+                "local_version": local_version,
+                "reason": "auto_update=false",
+            }
+
+        # 护栏 3：开发 .git 仓库自保护
+        if (install_dir / ".git").exists():
+            return {
+                "status": "skipped_git_repo",
+                "local_version": local_version,
+                "reason": "install_dir contains .git",
+            }
+
+        # 护栏 4：安全静默检查与升级
+        if not local_version:
+            local_version = read_local_version(install_dir)
+
+        check_timeout, download_timeout = resolve_timeouts(args, auto=True)
+        manifest_url = choose_manifest_url(args, local_cfg)
+        data, final_url = fetch_bytes(manifest_url, check_timeout)
+        remote = parse_remote_manifest(data)
+        remote_version = str(remote["version"])
+
+        if compare_versions(local_version, remote_version) >= 0:
+            return {
+                "status": "up_to_date",
+                "local_version": local_version,
+                "remote_version": remote_version,
+            }
+
+        # --auto 模式下强制要求 SHA256，绝不允许跳过校验
+        expected_sha = remote.get("sha256") or ""
+        if not expected_sha:
+            raise UpdateError("云端 manifest 缺少 sha256，--auto 模式拒绝无校验升级")
+
+        package_url = resolve_reference(final_url, str(remote["package_url"]))
+        parent = install_dir.parent
+        fd, tmp_name = tempfile.mkstemp(prefix=".dwg-audit-download-", suffix=".zip", dir=str(parent))
+        os.close(fd)
+        zip_path = Path(tmp_name)
+        stage: Optional[Path] = None
+        try:
+            payload, _ = fetch_bytes(package_url, download_timeout)
+            zip_path.write_bytes(payload)
+
+            actual_sha = sha256_file(zip_path)
+            if actual_sha != expected_sha:
+                raise UpdateError(
+                    "SHA256 校验失败：期望 %s，实际 %s" % (expected_sha, actual_sha)
+                )
+
+            validate_zip(zip_path)
+            stage, extracted = extract_zip(zip_path, parent)
+
+            preserve = update_cfg.get("preserve") or PRESERVE_DEFAULT
+            replaced = replace_install_dir(install_dir, extracted, remote_version, preserve)
+            result: Dict[str, Any] = {
+                "status": "updated",
+                "from_version": local_version,
+                "to_version": remote_version,
+                "preserved": replaced.get("preserved", []),
+                "sha256": actual_sha,
+                "manifest_url": final_url,
+                "package_url": package_url,
+            }
+            if remote.get("changelog_url"):
+                result["changelog_url"] = remote["changelog_url"]
+            if not getattr(args, "no_clean", False):
+                keep_n = max(int(getattr(args, "keep_backups", 0) or 0), 0)
+                clean = cleanup_old_versions(install_dir, keep=keep_n)
+                if keep_n:
+                    result["backup_retained"] = keep_n
+                else:
+                    result["backup_removed"] = True
+                result["cleanup"] = clean
+            return result
+        finally:
+            zip_path.unlink(missing_ok=True)
+            if stage is not None and stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
+    except Exception as exc:
+        # 护栏 5：任何失败一律静默降级，不阻断审图
+        return {
+            "status": "skipped_error",
+            "local_version": local_version,
+            "error": str(exc),
+        }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="dwg-audit 云端更新器")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="只检查云端是否有新版本")
     mode.add_argument("--update", action="store_true", help="执行更新")
+    mode.add_argument("--auto", action="store_true",
+                      help="自动静默检查并在有新版时安全升级（失败降级，始终返回 0）")
     mode.add_argument("--clean-only", action="store_true",
                       help="只清理旧版本遗留目录（.bak-/.old-/.failed-），不联网、不改版本")
     parser.add_argument("--install-dir", default=str(default_install_dir()), help="skill 安装目录")
     parser.add_argument("--manifest-url", help="覆盖云端 manifest 地址")
-    parser.add_argument("--timeout", type=int, default=30, help="网络超时秒数")
+    parser.add_argument("--timeout", type=int, default=None,
+                        help="网络超时秒数（常规模式默认 30；--auto 模式默认检查 10s / 下载 120s）")
+    parser.add_argument("--quiet", action="store_true",
+                        help="静默模式：仅输出单段 JSON，不打印进度或清理日志（--auto 默认开启）")
     parser.add_argument("--force", action="store_true", help="忽略版本大小，强制重装")
     parser.add_argument("--yes", action="store_true", help="确认执行实际更新")
     parser.add_argument("--keep-backups", type=int, default=0, metavar="N",
@@ -527,6 +687,33 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    auto_mode = bool(getattr(args, "auto", False))
+    quiet = auto_mode or bool(getattr(args, "quiet", False))
+    if auto_mode:
+        local_version = ""
+        try:
+            install_dir = Path(args.install_dir).expanduser().resolve()
+            if not install_dir.is_dir():
+                raise UpdateError("安装目录不存在：%s" % install_dir)
+            local = read_json(local_manifest_path(install_dir))
+            try:
+                local_version = str(local.get("version") or read_local_version(install_dir))
+                local["version"] = local_version
+            except Exception:
+                local_version = str(local.get("version") or "")
+            result = do_auto_update(args, install_dir, local)
+        except KeyboardInterrupt:
+            print("已取消", file=sys.stderr)
+            return 130
+        except Exception as exc:
+            result = {
+                "status": "skipped_error",
+                "local_version": local_version,
+                "error": str(exc),
+            }
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+
     try:
         install_dir = Path(args.install_dir).expanduser().resolve()
         if not install_dir.is_dir():
@@ -538,19 +725,20 @@ def main() -> int:
         if getattr(args, "clean_only", False):
             clean = cleanup_old_versions(install_dir,
                                          keep=max(int(args.keep_backups or 0), 0))
-            print(json.dumps({"status": "cleaned", "install_dir": str(install_dir),
-                              "cleanup": clean}, ensure_ascii=False, indent=2))
+            payload = {"status": "cleaned", "install_dir": str(install_dir), "cleanup": clean}
+            print(json.dumps(payload, ensure_ascii=False, indent=None if quiet else 2))
             return 0
 
         if not args.check and not args.update:
             print("本地版本：%s" % local_version)
             print("检查更新：python tools/update_skill.py --check")
             print("执行更新：python tools/update_skill.py --update --yes")
+            print("自动更新：python tools/update_skill.py --auto")
             print("清理旧版本：python tools/update_skill.py --clean-only")
             return 0
 
         result = do_check(args, install_dir, local) if args.check else do_update(args, install_dir, local)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(result, ensure_ascii=False, indent=None if quiet else 2))
         return 0
     except UpdateError as exc:
         print("更新失败：%s" % exc, file=sys.stderr)
