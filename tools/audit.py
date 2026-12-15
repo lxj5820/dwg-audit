@@ -43,11 +43,8 @@ PHONE_RE = re.compile(r"1[3-9]\d{9}|(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}")
 # 制图栏：允许署我方设计师姓名 + 电话（2026-11-18 业务口径）
 DRAWING_FIELDS = ("制图", "绘图", "设计人", "制图人", "制图者")
 
-# 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
+# 图框块名判定（R9：只判断图框块名为「泛微图框-2026新」）
 NEW_FRAME_BLOCK = "泛微图框-2026新"
-REQUIRED_TPL_VERSION = "2026.11.24"
-TPL_VERSION_RE = re.compile(
-    r"泛微[-\uFF0D\s]制图模板\s*([0-9]{4}[.\-/][0-9]{1,2}[.\-/][0-9]{1,2})")
 
 # 图框底部固定模板栏名黑名单（归一化去空白/冒号/下划线/连字符后匹配）与右侧竖排信息栏锚点
 BOTTOM_FIXED_LABELS = {
@@ -134,13 +131,6 @@ def _filter_right_panel_items(page_items, page_box):
     ]
     right_only = [it for it in cleaned if it.get("x", 0.0) >= right_panel_x]
     return right_only if right_only else cleaned
-
-
-def _ver_key(value):
-    """把 2026.11.24 / 2026/11/24 归一成可比较的整数元组。"""
-    parts = re.split(r"[.\-/]", value or "")
-    return tuple(int(p) for p in parts if p.isdigit())
-
 
 
 def normalize(s):
@@ -1971,17 +1961,10 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             frames.append({"block": ins.dxf.name, "bbox": box,
                            "attribs": {a.dxf.tag: a.dxf.text for a in ins.attribs}})
 
-    # 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
+    # 图框块名判定（R9：只判断图框块名为「泛微图框-2026新」）
     #   · frame_state: "new" 仅认「泛微图框-2026新」，经 overrides R9 放行则为 "allowed"，均判 verdict="ok"
-    #   · "old" / "none" 命中 R9；version_markers / version 仅作纯参考字段，不改变 verdict
+    #   · "old" / "none" 命中 R9
     frame_blocks = sorted({f["block"] for f in frames})
-    tpl_marks = sorted({
-        m.group(1)
-        for it in items
-        for m in [TPL_VERSION_RE.search(it.get("t") or "")]
-        if m
-    })
-    tpl_best = max(tpl_marks, key=_ver_key) if tpl_marks else None
     if not frame_blocks:
         tpl_frame = "none"
     elif NEW_FRAME_BLOCK in frame_blocks:
@@ -1999,12 +1982,8 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         "new_frame_block": NEW_FRAME_BLOCK,
         "using_new_frame": tpl_frame == "new",
         "frame_state": tpl_frame,
-        "version_markers": tpl_marks,
-        "version": tpl_best,
-        "required_version": REQUIRED_TPL_VERSION,
         "verdict": tpl_verdict,
-        "rule": "R9：图框块须为 %s（R14 模板版本标记已于 v2.4.1 停用，不再依版本标记判红线）"
-                % NEW_FRAME_BLOCK,
+        "rule": "R9：只判断图框块名为「%s」" % NEW_FRAME_BLOCK,
     }
 
     # 图框文字标记：提前打标供信息栏/非审核区隔离与下游模块复用

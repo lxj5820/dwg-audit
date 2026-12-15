@@ -834,11 +834,14 @@ def test_r2_contact_boundaries():
 
 
 # --------------------------------------------------------------------------
-# 用例 12：R9 / R14 图框与制图模板版本边界
+# 用例 12：R9 图框块名判定边界（不含模板版本字段）
 # --------------------------------------------------------------------------
 @case
 def test_r9_r14_template_and_frame():
-    """R9 图框块名与 v2.4.1 R14 停用口径：只认「泛微图框-2026新」，旧版本字样与无版本标记均判 verdict=ok；旧图框/无图框仍命中 R9。"""
+    """R9 图框块名口径：只认「泛微图框-2026新」，彻底移除 version_markers / version / required_version 字段；旧图框/无图框命中 R9。"""
+    expected_rule = "R9：只判断图框块名为「泛微图框-2026新」"
+    deprecated_keys = ("version_markers", "version", "required_version")
+
     def _run(tag, block_name=None, marker=None):
         d = workdir("tpl-" + tag)
         doc = ezdxf.new("R2010")
@@ -851,45 +854,56 @@ def test_r9_r14_template_and_frame():
                 t.set_placement((100, 100))
             doc.modelspace().add_blockref(block_name, (0, 0))
         write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
-        return analyze(doc, d).get("template") or {}
+        facts = analyze(doc, d)
+        with open(os.path.join(d, "facts_summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+        return facts.get("template") or {}, summary.get("template") or {}
 
-    t1 = _run("ok", "泛微图框-2026新", "泛微-制图模板 2026.11.24更新")
-    check(t1.get("frame_state") == "new" and t1.get("using_new_frame") is True,
-          "R9 新图框「泛微图框-2026新」识别为 frame_state=new", "tpl=%r" % (t1,))
-    check(t1.get("version") == "2026.11.24" and t1.get("verdict") == "ok",
-          "R9 新图框带版本标记 2026.11.24 正确提取且判 verdict=ok", "tpl=%r" % (t1,))
+    def _check_clean(tpl, sum_tpl, tag_desc):
+        check(all(k not in tpl for k in deprecated_keys)
+              and all(k not in sum_tpl for k in deprecated_keys)
+              and tpl.get("rule") == expected_rule
+              and sum_tpl == tpl,
+              "R9 %s：facts.template 与 facts_summary.template 不含已移除模板版本字段且 rule 对齐" % tag_desc,
+              "tpl=%r sum_tpl=%r" % (tpl, sum_tpl))
 
-    t2 = _run("slash", "泛微图框-2026新", "泛微-制图模板 2026/12/01更新")
-    check(t2.get("frame_state") == "new" and t2.get("version") == "2026/12/01",
-          "R9 斜杠版本写法 2026/12/01 仍作为参考字段被提取", "tpl=%r" % (t2,))
-    check(t2.get("verdict") == "ok",
-          "R9 新图框带 2026/12/01 判 verdict=ok", "tpl=%r" % (t2,))
+    t1, s1 = _run("ok", "泛微图框-2026新", "泛微-制图模板 2026.11.24更新")
+    check(t1.get("frame_state") == "new" and t1.get("using_new_frame") is True
+          and t1.get("verdict") == "ok",
+          "R9 新图框「泛微图框-2026新」识别为 frame_state=new 且 verdict=ok", "tpl=%r" % (t1,))
+    _check_clean(t1, s1, "新图框含版本字样")
 
-    t3 = _run("oldver", "泛微图框-2026新", "泛微-制图模板 2026.8.17更新")
+    t2, s2 = _run("slash", "泛微图框-2026新", "泛微-制图模板 2026/12/01更新")
+    check(t2.get("frame_state") == "new" and t2.get("using_new_frame") is True
+          and t2.get("verdict") == "ok",
+          "R9 新图框带斜杠日期字样仍仅按图框块名判 verdict=ok", "tpl=%r" % (t2,))
+    _check_clean(t2, s2, "新图框含斜杠字样")
+
+    t3, s3 = _run("oldver", "泛微图框-2026新", "泛微-制图模板 2026.8.17更新")
     check(t3.get("frame_state") == "new" and t3.get("using_new_frame") is True
-          and t3.get("version") == "2026.8.17",
-          "R9 新图框旧版本字样 2026.8.17 保留参考提取且 frame_state=new", "tpl=%r" % (t3,))
-    check(t3.get("verdict") == "ok" and "R14" in (t3.get("rule") or "") and "停用" in (t3.get("rule") or ""),
-          "v2.4.1 R14 已停用：新图框含旧版本字样仍判 verdict=ok", "tpl=%r" % (t3,))
+          and t3.get("verdict") == "ok",
+          "R9 新图框含旧日期字样仍仅按图框块名判 verdict=ok", "tpl=%r" % (t3,))
+    _check_clean(t3, s3, "新图框含旧日期字样")
 
-    t4 = _run("nomark", "泛微图框-2026新", None)
+    t4, s4 = _run("nomark", "泛微图框-2026新", None)
     check(t4.get("frame_state") == "new" and t4.get("using_new_frame") is True
-          and t4.get("version") is None and t4.get("version_markers") == [],
-          "R9 新图框无版本标记时 frame_state=new 且 version 为 None", "tpl=%r" % (t4,))
-    check(t4.get("verdict") == "ok",
-          "v2.4.1 R14 已停用：新图框无版本标记判 verdict=ok", "tpl=%r" % (t4,))
+          and t4.get("verdict") == "ok",
+          "R9 新图框无版本标记时 frame_state=new 且 verdict=ok", "tpl=%r" % (t4,))
+    _check_clean(t4, s4, "新图框无版本标记")
 
-    t5 = _run("oldframe", "图框-泛微-赵诚1", None)
+    t5, s5 = _run("oldframe", "图框-泛微-赵诚1", None)
     check(t5.get("frame_state") == "old" and t5.get("using_new_frame") is False,
           "R9 旧图框块「图框-泛微-赵诚1」识别为 frame_state=old", "tpl=%r" % (t5,))
     check(t5.get("verdict") == "旧图框",
           "R9 旧图框判 verdict=旧图框", "tpl=%r" % (t5,))
+    _check_clean(t5, s5, "旧图框")
 
-    t6 = _run("noframe", "普通构件块", None)
+    t6, s6 = _run("noframe", "普通构件块", None)
     check(t6.get("frame_state") == "none" and t6.get("using_new_frame") is False,
           "R9 无含「图框」块插入时识别为 frame_state=none", "tpl=%r" % (t6,))
     check(t6.get("verdict") == "无图框块",
           "R9 无图框块判 verdict=无图框块", "tpl=%r" % (t6,))
+    _check_clean(t6, s6, "无图框块")
 
 
 # --------------------------------------------------------------------------
