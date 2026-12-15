@@ -32,6 +32,10 @@
 | `frame_state` | `new` / `allowed` / `old` / `none` → **R9：`new`（标准）或 `allowed`（局部覆盖特批放行）通过；`old` / `none` 命中**（`none` 永不可放行） |
 | `verdict` | 图框判定结果（`ok` / `旧图框` / `无图框块`；仅对应 R9，**严禁据此判 R14 或写入 `redlines[]`/`issues[]`**） |
 | `rule` | 机检口径说明（固定为 `R9：只判断图框块名为「泛微图框-2026新」`） |
+| `scale_limit` / `scale_tolerance` | 图框块插入缩放上限（默认 `30.0` 倍）与容差（默认 `0.05`）：**可以小，不能大**，`scale <= scale_limit + scale_tolerance` 合格；仅 A1 特批可放宽上限 |
+| `frame_scales` | 每页图框块 INSERT 的缩放：`[{page, scale, xscale, yscale, ok}]`，`scale = max(xscale, yscale)` |
+| `scale_exceeded_pages` / `scale_ok` | 等比放大超限的页 / 是否无超限页。超限页只在 A1 特批放宽上限后由 `_apply_template_overrides` 放行，并保留 `raw_*` 原值与 `applied_effects` 双轨留痕 |
+| `non_uniform_scale_pages` | 非等比插入（`xscale ≠ yscale`）的页；单独记录，**A1 特批绝不放宽非等比缩放**；`frame_state == "none"`（无图框块）也绝不放行 |
 
 ## 五金名称库
 
@@ -96,7 +100,7 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
 | `cabinet_keywords` | `+10` | 子串匹配非作废图框页图纸名称；对 R6 在 `page_analysis.py` 内按柜级精准生效 |
 
 - **铁律隔离**：匹配上下文严格只读 `page >= 1` 且非作废页的 `title_block` / `order_no` / 图纸名称与原始文件名，**严禁读取 `page == 0` 原图区或作废页**。
-- **优先级与合并**：命中规则按 `特异性权重降序 > priority 降序 > effective_from 降序 > id 字典序升序` 排序。集合类规则取并集并各自保留来源 `override_id`；标量类（当前仅 `R6.section_substitutes_side`）高优胜出、低优记 `shadowed_by`。
+- **优先级与合并**：命中规则按 `特异性权重降序 > priority 降序 > effective_from 降序 > id 字典序升序` 排序。集合类规则取并集并各自保留来源 `override_id`；标量类（`R6.section_substitutes_side`、`A1.max_frame_scale`）高优胜出、低优记 `shadowed_by`。
 
 ### 3. 不可突破黑名单 vs 允许白名单
 
@@ -104,8 +108,9 @@ python tools/build_hw_library.py "<产品明细.xlsx>"
   1. 三条铁律范围边界（原图区 `page == 0`、打叉作废页）；
   2. 红线 `R1`、`R2`、`R3`、`R4`、`R15`；
   3. 评分权重、及格线与一票否决闸门（及各白名单规则内的 `disable`/`skip`/`allow_none`/`allow_empty` 等越权子键）。
-- **允许白名单（收口为 5 类 + 软指引）**：
+- **允许白名单（收口为 6 类 + 软指引）**：
   - `R9`：`allow_frame_blocks`（允许的旧图框块名列表；`frame_state == "none"` 永不可放行）；
+  - `A1`：`max_frame_scale`（标量，仅允许 `[30.0, 60.0]`；只放宽等比放大超限页的上限，**绝不放宽 `frame_state == "none"` 或无图框块、非等比缩放页**；实际放行页写入 `applied_effects` 双轨留痕）；
   - `R13`：`extra_order_patterns`（`[{regex, label}]`，正则长度 ≤120，禁止匹配空串/纯空白及 ReDoS 风险模式）；
   - `R16`：`extra_brands`、`extra_products`（按五金类别映射）、`hint_categories`（临时降级为提示的类别）；
   - `R6`：`exempt_views`（仅限 `结构图`/`剖面图`/`侧视图` 子集，**严禁免除俯视图/立面图**，且 `scope` 须至少含 `cabinet_keywords`/`order_no`/`project` 之一）、`force_no_door_keywords`、`section_substitutes_side`（`bool`）；

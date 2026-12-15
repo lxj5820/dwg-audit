@@ -117,6 +117,26 @@
 
 **R14（模板日期标记检查）已于 v2.4.1 正式停用**：新图框块内日期为动态 Filename FIELD，极易随文件保存/转换失真，不再作为红线审核。**R14 与 R8 同级，严禁写入 `redlines[]` 或 `issues[]`**（`validate_report.py` 会直接拦截）。若业务特批沿用历史旧图框，只需在 `standards/overrides/` 配置 `R9.allow_frame_blocks`，无需再配 `R14`。
 
+## 三视图总体尺寸核对（R17，机检候选提示；非红线）
+
+`facts.json.view_dim_checks[]` 是三视图总体尺寸的**机检候选**：用标注包围盒几何聚类绑定视图类型与面号，
+隔离附件小件，执行单页**长对正（总宽 W）/ 高平齐（总高 H）/ 宽相等（总深 D）**三轴核对（容差 ±2.0mm），
+并识别常见工艺口径差（门板厚/背板/踢脚/收口等）。**只出提示，不直接下红线结论**：
+
+| 字段 | 含义 |
+|---|---|
+| `verdict` | 页级结论：`ok` / `need_confirm` / `mismatch` |
+| `views[]` | 结构化视图：`view_type`、`face_id`、`is_attachment`、`overall_w/h/d`、`overall_d_values`（多深） |
+| `checks[]` | 逐轴比对：`axis`（width/height/depth）、`values`、`agree`、`verdict`、`ok` |
+| `candidates[]` | 冲突明细：`rule`、`axis`、`verdict`（`mismatch` / `need_confirm`）、`confidence`、`diff`、`views`、`points`、`detail` |
+
+- `mismatch`（视图类型明确且有 ≥2 个多数派佐证）只作**人工复核线索**，写 `report.json.manual[]` 或
+  `issues[].sev: "提示"`；**禁止写入 `redlines[]`**，不改变一票否决结论。
+- `need_confirm`（1 对 1 无佐证、工艺口径差、橱柜/上下柜模糊场景）一律转人工/视觉复核。
+
+图框插入缩放由 `template.frame_scales` / `scale_exceeded_pages` / `non_uniform_scale_pages` 记录（见 `standards/README.md`），
+**不是红线**，A1 按特批口径评定；仅 `standards/overrides/` 的 `A1.max_frame_scale` 可放宽等比放大上限，且不得放宽无图框块与非等比缩放页。
+
 ## 右侧信息栏唯一审核区（底部固定栏与左侧边框不审核）
 
 图框信息**只审核右侧信息栏**，其余边框区域一律不审核、不采集、不污染 `door_evidence`：

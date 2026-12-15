@@ -4854,6 +4854,218 @@ def test_update_auto_error_rollback_and_timeouts():
 
 
 # --------------------------------------------------------------------------
+# 用例 35：v2.5.0 — R17 三视图总体尺寸核对（三轴判定 / 工艺口径差 / 摘要字段）
+# --------------------------------------------------------------------------
+def _r17_doc(views):
+    """造一页带视图标题与总体尺寸标注的图：views=[(x0, y0, w, h, title), ...]。"""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4
+    blk = doc.blocks.new("回归图框-2026")
+    blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("回归图框-2026", (0, 0))
+    for x0, y0, w, h, title in views:
+        add_dim(msp, (x0, y0), (x0 + w, y0), (x0, y0 - 100), 0)
+        add_dim(msp, (x0, y0), (x0, y0 + h), (x0 + w / 2, y0 + h / 2), 90)
+        add_text(msp, title, x0 + w / 2, y0 + h + 80)
+    return doc
+
+
+def _r17_check(doc, outdir):
+    write_pages(outdir, [(0, 0, PAGE_W, PAGE_H)])
+    facts = analyze(doc, outdir)
+    with open(os.path.join(outdir, "facts_summary.json"), encoding="utf-8") as fh:
+        summary = json.load(fh)
+    checks = facts.get("view_dim_checks") or []
+    return (checks[0] if checks else {}), (summary.get("view_dim_checks") or [])
+
+
+@case
+def test_v250_r17_three_axis_and_verdict():
+    """R17：视图按几何聚类绑定视图类型，总高多数派不一致判 mismatch 且候选带 axis/diff（只提示不判红）。"""
+    d = workdir("r17-mismatch")
+    doc = _r17_doc([(700, 1200, 500, 2395, "立面图"),
+                    (1800, 1200, 500, 2395, "结构图"),
+                    (2900, 1200, 500, 2380, "剖面图")])
+    c, s = _r17_check(doc, d)
+    check(c.get("conclusion") == "r17" and c.get("verdict") == "mismatch" and c.get("ok") is False,
+          "R17 页级 verdict=mismatch 且 conclusion=r17",
+          "verdict=%r conclusion=%r" % (c.get("verdict"), c.get("conclusion")))
+    vtypes = {v.get("view_type") for v in c.get("views") or []}
+    check(vtypes == {"立面图", "结构图", "剖面图"},
+          "R17 视图标题绑定为立面/结构/剖面",
+          "view_types=%r" % vtypes)
+    hcheck = [k for k in c.get("checks") or [] if k.get("axis") == "height"]
+    check(bool(hcheck) and hcheck[0].get("verdict") == "mismatch",
+          "R17 高平齐检查判 mismatch",
+          "checks=%r" % (c.get("checks"),))
+    cands = c.get("candidates") or []
+    check(any(x.get("axis") == "height" and x.get("verdict") == "mismatch"
+              and x.get("confidence") == "high" and x.get("diff") == 15.0
+              and 2380.0 in (x.get("views") or {}).values() for x in cands),
+          "R17 候选带 axis/verdict/confidence/diff 与错值 2380",
+          "candidates=%r" % cands)
+    check(all(x.get("level") == "提示" and x.get("confirmed") is False for x in cands)
+          and bool(cands),
+          "R17 候选仍是「提示」且未确认，不写入红线",
+          "candidates=%r" % cands)
+    check(bool(s) and s[0].get("verdict") == "mismatch"
+          and isinstance(s[0].get("checks"), int) and s[0]["checks"] >= 1
+          and any(k.get("axis") == "height" for k in c.get("checks") or []),
+          "R17 facts_summary 摘要保留 verdict 与核对计数",
+          "summary=%r" % s)
+
+
+@case
+def test_v250_r17_craft_offset_need_confirm():
+    """R17：1 对 1 差值落入工艺口径差区间时降为 need_confirm 并标 possible_craft_offset。"""
+    d = workdir("r17-craft")
+    doc = _r17_doc([(700, 1200, 500, 2395, "立面图"),
+                    (1800, 1200, 500, 2375, "结构图")])
+    c, _ = _r17_check(doc, d)
+    cands = c.get("candidates") or []
+    check(c.get("verdict") == "need_confirm",
+          "R17 工艺口径差页级 verdict=need_confirm",
+          "verdict=%r" % c.get("verdict"))
+    check(any(x.get("axis") == "height" and x.get("verdict") == "need_confirm"
+              and x.get("possible_craft_offset") is True and x.get("diff") == 20.0
+              and x.get("confidence") == "medium" for x in cands),
+          "R17 差值 20mm 标 possible_craft_offset 且降为 medium/need_confirm",
+          "candidates=%r" % cands)
+
+
+@case
+def test_v250_r17_depth_axis():
+    """R17：俯视图垂直总深与侧视图水平总深不一致时出「宽相等」depth 候选。"""
+    d = workdir("r17-depth")
+    doc = _r17_doc([(700, 1200, 500, 2395, "俯视图"),
+                    (1800, 1200, 500, 2395, "侧视图")])
+    c, _ = _r17_check(doc, d)
+    cands = c.get("candidates") or []
+    check(any(x.get("axis") == "depth" and "宽相等" in (x.get("rule") or "")
+              and x.get("diff") == 1895.0 for x in cands),
+          "R17 宽相等核对检出 depth 轴候选",
+          "candidates=%r" % cands)
+
+
+# --------------------------------------------------------------------------
+# 用例 38：v2.5.0 — A1 图框插入缩放上限判定与特批放宽
+# --------------------------------------------------------------------------
+def _a1_doc(xs=1.0, ys=None, with_frame=True):
+    ys = xs if ys is None else ys
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4
+    if with_frame:
+        blk = doc.blocks.new("泛微图框-2026新")
+        blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+        ref = doc.modelspace().add_blockref("泛微图框-2026新", (0, 0))
+        ref.dxf.xscale = xs
+        ref.dxf.yscale = ys
+    return doc
+
+
+def _a1_facts(doc, outdir, overrides_dir=None):
+    # 页框取自图框 INSERT 的实际插入缩放：标注 40× 时页框也是 40×，否则缩放后的图框中心落在页外归到第 0 页。
+    scales = [max(float(i.dxf.get("xscale", 1.0)), float(i.dxf.get("yscale", 1.0)))
+              for i in doc.modelspace().query("INSERT") if "图框" in i.dxf.name]
+    k = max(scales) if scales else 1.0
+    write_pages(outdir, [(0, 0, PAGE_W * k, PAGE_H * k)])
+    facts, _summary = _analyze_ov(doc, outdir, overrides_dir=overrides_dir,
+                                  file_label="客户甲-图纸")
+    return facts
+
+
+@case
+def test_v250_a1_frame_scale_and_override():
+    """A1：图框 INSERT 缩放可小不可大，超 30× 记入 scale_exceeded_pages；非等比单独记且不进超限页。"""
+    d = workdir("a1-scale")
+    f = _a1_facts(_a1_doc(40.0), os.path.join(d, "s40"))
+    t = f.get("template") or {}
+    check(t.get("scale_limit") == 30.0 and t.get("scale_tolerance") == 0.05
+          and t.get("scale_exceeded_pages") == [1] and t.get("scale_ok") is False,
+          "A1：40× 等比缩放记入 scale_exceeded_pages 且 scale_ok=False",
+          "template=%r" % t)
+    check(bool(t.get("frame_scales")) and t["frame_scales"][0].get("scale") == 40.0
+          and t["frame_scales"][0].get("ok") is False,
+          "A1：frame_scales 记录每页 scale 与 ok=False",
+          "frame_scales=%r" % t.get("frame_scales"))
+
+    t = _a1_facts(_a1_doc(1.0), os.path.join(d, "s1")).get("template") or {}
+    check(t.get("scale_exceeded_pages") == [] and t.get("scale_ok") is True,
+          "A1：1× 正常缩放不超限",
+          "template=%r" % t)
+
+    t = _a1_facts(_a1_doc(40.0, 1.0), os.path.join(d, "sn")).get("template") or {}
+    check(t.get("non_uniform_scale_pages") == [1] and t.get("scale_exceeded_pages") == [],
+          "A1：非等比缩放单独记入 non_uniform_scale_pages，且不进可放宽的超限页",
+          "template=%r" % t)
+
+    od = os.path.join(d, "ov")
+    os.makedirs(od, exist_ok=True)
+    _write_json(os.path.join(od, "a1.json"),
+                _ov_rule(rid="OVR-A1-V250", rules={"A1": {"max_frame_scale": 45.0}},
+                         expires_at="2026-09-01"))
+    f = _a1_facts(_a1_doc(40.0), os.path.join(d, "sov"), overrides_dir=od)
+    t = f.get("template") or {}
+    check(t.get("scale_exceeded_pages") == [] and t.get("scale_ok") is True
+          and t.get("raw_scale_exceeded_pages") == [1] and t.get("scale_overridden") is True,
+          "A1 特批：45× 上限放行第1页并保留 raw_* 双轨原值",
+          "template=%r" % t)
+    eff = [o for o in (f.get("active_overrides") or []) if o.get("id") == "OVR-A1-V250"]
+    check(bool(eff) and any(e.get("clause") == "A1" for e in eff[0].get("applied_effects") or []),
+          "A1 特批：applied_effects 记录 A1 条款",
+          "active=%r" % (f.get("active_overrides"),))
+
+    t = _a1_facts(_a1_doc(with_frame=False), os.path.join(d, "snone"),
+                  overrides_dir=od).get("template") or {}
+    check(t.get("frame_state") == "none" and not t.get("scale_overridden"),
+          "A1 特批：frame_state=none 绝不放宽",
+          "template=%r" % t)
+
+
+@case
+def test_v250_a1_override_validation():
+    """A1.max_frame_scale 参数边界与越权子键 Fail-Closed。"""
+    d = workdir("a1-valid")
+    od = os.path.join(d, "ov")
+    os.makedirs(od, exist_ok=True)
+    cases = [
+        ("ok45", {"max_frame_scale": 45.0}, None),
+        ("ok30", {"max_frame_scale": 30.0}, None),
+        ("ok60", {"max_frame_scale": 60.0}, None),
+        ("low", {"max_frame_scale": 20.0}, "invalid_a1_range"),
+        ("high", {"max_frame_scale": 70.0}, "invalid_a1_range"),
+        ("bool", {"max_frame_scale": True}, "invalid_a1"),
+        ("unknown", {"foo": 1}, "invalid_a1"),
+        ("forbid", {"allow_none": True}, "forbidden_rule"),
+    ]
+    for tag, rules, _code in cases:
+        _write_json(os.path.join(od, "%s.json" % tag),
+                    _ov_rule(rid="OVR-A1-%s" % tag.upper(), rules={"A1": rules}))
+    cands, diags = overrides.load_overrides(overrides_dir=od, as_of="2026-03-15",
+                                            warn_stdout=False)
+    by_id = {x.get("id", ""): x for x in diags}
+    loaded_ids = {c["id"] for c in cands}
+    check({"OVR-A1-OK45", "OVR-A1-OK30", "OVR-A1-OK60"} <= loaded_ids,
+          "A1.max_frame_scale 合法边界 [30,60] 全部加载",
+          "loaded=%r" % sorted(loaded_ids))
+    for tag, _rules, want_code in cases:
+        if want_code is None:
+            continue
+        dg = by_id.get("OVR-A1-%s" % tag.upper()) or {}
+        check(dg.get("status") == "invalid" and dg.get("code") == want_code,
+              "A1 覆盖越界/越权被拒载：%s -> %s" % (tag, want_code),
+              "diag=%r" % dg)
+    ctx = {"file_name": "客户甲-图纸", "order_nos": [], "customers": [],
+           "projects": [], "drawing_titles": []}
+    _active, merged = overrides.match_overrides(cands, ctx)
+    check((merged.get("scalars") or {}).get("A1.max_frame_scale", {}).get("value")
+          in (30.0, 45.0, 60.0),
+          "A1.max_frame_scale 以标量形式进入 merged.scalars",
+          "scalars=%r" % (merged.get("scalars"),))
+
+
+# --------------------------------------------------------------------------
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

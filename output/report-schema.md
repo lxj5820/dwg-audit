@@ -53,7 +53,7 @@
     {
       "id": "OVR-2026-EXAMPLE",
       "title": "示例楼盘A 历史图框特批放宽",
-      "clauses": ["R9"],
+      "clauses": ["R9", "A1"],
       "impact": "放行旧图框「示例历史图框-旧版」",
       "reason": "示例楼盘A 合同约定沿用既有历史图框体系，经工艺审批在有效期内放宽",
       "approver": "审批人-工艺负责人",
@@ -85,6 +85,8 @@
   - **R16 的证据只写名称问题**：`"evidence": "五金「抽轨：海福乐全拉托底轨」在内置产品库中无对应（最接近「托底反弹轨全拉350mm（DTC）」/「托底反弹轨全拉360mm（百隆）」）；或「铰链：悍高」（跨类品牌，悍高仅在米箱类供货）；其余五金名称一致"`。拉手 / 衣通 / 挂衣钩（`policy: "hint"`）只写入 `issues[]`（`sev: "提示"`），不得写入 R16 `redlines[]`；五金规格不强制审核、不生成提示；客户自购（`external`）直接放行无提示。
   - R16 的 `fix` 直接抄 `key_info["五金"].items[].suggest`，写「按产品库名称改为 …」，不要写"请整改"。
 - **停用条款禁写（v2.4.1）**：`R8`、`R14`（模板日期标记）与 `E1`（字高审核）均已正式停用，**禁止写入 `redlines[]`、`issues[]` 或 `scores[E].items`**，`validate_report.py` 会直接报错拦截。
+- **三视图总体尺寸核对（R17）只作提示**：`facts.json.view_dim_checks[].candidates`（`verdict: mismatch` / `need_confirm`）是机检候选，**不得写入 `redlines[]`**；`mismatch` 写入 `manual[]` 或 `issues[].sev: "提示"` 供人工复核，`need_confirm` 一律转人工/视觉复核，不据此扣 B/D 组分数。
+- **图框插入缩放（A1）不是红线**：`template.scale_exceeded_pages` / `non_uniform_scale_pages` 只作 A1 扣分/人工复核提示；若经 `A1.max_frame_scale` 特批放宽上限，须将对应 `override_id` 写入 `policy_overrides[]`（`clauses` 含 `A1`）并在 `line` 中注明。
 - `issues[]`：`sev` 取值 `致命` / `严重` / `一般` / `提示`；`clause` 写条款号；`problem` 说现象，`fix` 给可执行改法。
   - `key_info["五金"].hints`（拉手/衣通/挂衣钩 名称在库中无对应）只写 `sev: "提示"`，`fix` 抄 `suggest`，不进红线。
   - `contact_hits[].allowed == true`（制图栏署名电话）不得进 `issues[]`。
@@ -113,6 +115,6 @@
 - **`issues[].bbox` / `issues[].xy` / `issues[].marks`**：可直接透传精确 DXF 坐标或包围盒（如 `{"bbox": [x0, y0, x1, y1]}`），`auto_marks.py` 会优先按精确坐标画框，避免关键字模糊匹配。
 - **`overrides[]`（视觉复核推翻机检留痕）**：仅用于视觉复核人工改判机检结论时的留痕数组，每项必填 `{ "clause", "from", "to", "reason" }`（可选 `image` / `pages`）；`build_html.py` 会在报告中自动渲染「机检 vs 复核差异」小节，`validate_report.py` 也会校验其结构。
 - **`policy_overrides[]`（局部口径覆盖留痕）**：专用于 `standards/overrides/` 特批口径放宽的披露数组。
-  - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R16"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
+  - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R16", "A1"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
   - **强制留痕约束**：凡 `facts.json.active_overrides[]` 中存在 `applied_effects` 非空的条目（或 `cabinets.json[].override_ids` 非空），写 `report.json` 时**必须如实写入 `policy_overrides[]`**，并在 `report.json.line` 中显性注明「含 N 项特批口径放宽」。遗漏时 `validate_report.py` 默认报 warning，`--strict` 模式下直接阻断（error）。
   - ⚠️ **严禁双数组混用**：`overrides[]` **只记「视觉复核推翻机检结论」**，`policy_overrides[]` **只记「`standards/overrides/` 局部口径覆盖」**，两者在 `validate_report.py` 与 HTML 报告中严格分轨渲染与校验，绝不可互塞。

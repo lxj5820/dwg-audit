@@ -2,8 +2,8 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.4.2
-updated: 2026-12-15
+version: 2.5.0
+updated: 2026-12-16
 author: 薛健
 category: office
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -102,6 +102,8 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 |---|---|
 | 跑流程、看产物结构、排查失败 | `workflow/WORKFLOW.md` |
 | 判红线（12 条生效：R1–R7、R9–R10、R13、R15–R16；**R8、R14 已停用**；R9 看 `facts.json.template`） | `standards/redlines.md` |
+| 核三视图总体尺寸候选（R17，`view_dim_checks[]` 只提示、不判红、不扣分） | `standards/redlines.md`「三视图总体尺寸核对」 |
+| 查/配图框插入缩放上限（`A1.max_frame_scale` 特批，仅放宽等比放大） | `standards/README.md`「图框判定」+「局部口径覆盖」 |
 | 查打叉作废区域（不复核） | `voids.json` + `standards/redlines.md`「不复核区域」 |
 | 打六组架构分数（A–E 五组计分共 100 分，**34 个有效计分点**，E1 已停用；F 组仅检验不计分） | `standards/scoring.md` |
 | 核五金名称与产品库 | `standards/README.md`「五金名称库」+ `standards/hardware-library.json` |

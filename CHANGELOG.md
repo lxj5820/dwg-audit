@@ -1,5 +1,18 @@
 # 版本记录
 
+## 2.5.0 — 2026-12-16三视图总体尺寸核对升级与图框插入缩放特批（回归测试 **406 → 429 项**，+23 项）：
+
+- **口径升级 · R17 三视图总体尺寸核对**（`tools/audit.py`、`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：
+  - 由旧「最近视图标题归组 + 出候选」重写为结构化三轴核对：按标注包围盒间隙聚类视图区域，绑定 `view_type`/`face_id` 并隔离附件小件；单页执行长对正（总宽 W）、高平齐（总高 H）、宽相等（总深 D，支持多深集合包含校验），统一容差 ±2.0mm。
+  - `view_dim_checks[]` 新增页级 `verdict`（`ok`/`need_confirm`/`mismatch`）、结构化 `views[]`（`overall_w/h/d`、`overall_d_values`、`is_attachment`）、逐轴 `checks[]` 与候选 `axis`/`verdict`/`confidence`/`diff`/`possible_craft_offset`；识别常见工艺口径差（门板厚/背板/踢脚/收口等），1 对 1 无佐证或橱柜/上下柜模糊场景降为 `need_confirm`。
+  - **只出提示、不判红线、不扣 B/D 组分数**：`mismatch` 写 `manual[]` 或 `issues[].sev:"提示"` 供人工复核，`need_confirm` 转人工/视觉复核；`facts_summary.json` 摘要保留 `verdict` 与核对计数。
+- **新特性 · 图框插入缩放判定与 `A1.max_frame_scale` 特批**（`tools/audit.py`、`tools/overrides.py`、`standards/overrides/_template.json`、`standards/README.md`）：
+  - `facts.json.template` 新增 `scale_limit`（默认 30.0 倍）/ `scale_tolerance`（0.05）、`frame_scales`（每页 `{page, scale, xscale, yscale, ok}`）、`scale_exceeded_pages` / `scale_ok` 与 `non_uniform_scale_pages`：**可以小，不能大**；非等比缩放单独记录，且绝不进入可放宽的超限页集合。
+  - 局部覆盖白名单新增 `A1.max_frame_scale`（标量，仅允许 `[30.0, 60.0]`；`disable`/`allow_none`/`allow_non_uniform` 等越权子键 Fail-Closed 拒载），高优胜出并记 `shadowed_by`。
+  - 运行时 `_apply_template_overrides` 仅在存在图框块且确有原先超限页被放行时才放宽上限，保留 `raw_scale_limit`/`raw_scale_exceeded_pages` 原值并写入 `applied_effects`（clause=`A1`）；`frame_state=="none"`（无图框块）与非等比缩放页**绝不放宽**，双轨留痕转入 `policy_overrides[]`。
+- **文档与版本同步**（`SKILL.md`、`docs/USER_GUIDE.md`、`manifest.json`）：版本号升至 `2.5.0`；`SKILL.md` 增 R17/A1 查读入口，标准与报告 schema 明确 R17 只提示、A1 缩放非红线。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 R17 三轴判定/工艺口径差/宽相等 depth 核对与 A1 缩放判定、特批放宽、参数边界 Fail-Closed 共 23 项断言。
+
 ## 2.4.2 — 2026-12-15
 
 自动静默升级上线与更新器安全加固、口径最终收口（回归测试 **377 → 406 项**，+29 项）：
