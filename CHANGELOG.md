@@ -2,7 +2,7 @@
 
 ## 2.4.2 — 2026-12-15
 
-自动静默升级上线与更新器安全加固（回归测试 **377 → 404 项**，+27 项）：
+自动静默升级上线与更新器安全加固、口径最终收口（回归测试 **377 → 406 项**，+29 项）：
 
 - **新特性 · `update_skill.py --auto` 自动静默升级与 `--quiet` 模式**（`tools/update_skill.py`、`manifest.json`）：
   - 开工前单次执行 `python tools/update_skill.py --auto`（默认开启 `--quiet` 仅输出单段 JSON），有新版时自动完成校验、备份、原子替换与旧备份清理，无须打断用户确认。
@@ -15,7 +15,9 @@
   - `SKILL.md`「启动检查」全面切为 `--auto` 自动静默升级策略（升级后重新读取新版 `SKILL.md` 与 `standards/` 直接进入审图，明确一次会话仅开工前跑一次与关闭方式）；
   - 同步更新 `workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`（适用版本升至 v2.4.2）及三处版本号至 `2.4.2`。
 - **口径变更 · 取消安装地址省/市检查并禁输出无效 R3 说明**（`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：安装地址填清楼盘/具体地址即算齐全，不再检查省/市前缀、不扣 C1；R3 仅在展厅单判定，普通订单直接跳过，严禁在 `issues[]`、`scores[].note`、`manual[]` 或 `line` 中输出「未写省/市」「普通订单不判 R3」类说明。
-- **回归测试扩充**（`tests/test_regression.py`）：新增 `update_skill --auto` 全分支（护栏、占位域名拦截、回滚清残骸、POSIX symlink 等）27 项断言，总计 **404/404 全部通过**。
+- **口径变更 · 明确不检查视图说明文字相互重叠或压线**（`standards/scoring.md`、`standards/redlines.md`、`output/report-schema.md`）：立面图、结构图等视图内的说明文字/工艺标注相互重叠或压线不作为审图检查项，不得因此扣 E3/D3 分或写入 `issues[]`、`scores[].note`、`manual[]`。
+- **清理对齐 · 彻底移除残余 `2026.11.24` 模板日期字段并收口 A1 与文档表述**（`tools/audit.py`、`standards/README.md`、`standards/scoring.md`、`output/report-schema.md`）：`facts.json.template` 移除已废弃的 `version_markers`/`version`/`required_version`，只保留 `frame_blocks`/`new_frame_block`/`using_new_frame`/`frame_state`/`verdict`/`rule` 并仅判断图框块名 `泛微图框-2026新`；A1 名称收口为「标准图框（`泛微图框-2026新`）」，`report-schema.md` 中 `policy_overrides[].clauses` 示例替换为 `["R9", "R16"]`。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 `update_skill --auto` 全分支与 `facts.json.template` 精简守门等 29 项断言，总计 **406/406 全部通过**。
 
 ## 2.4.1 — 2026-12-14
 

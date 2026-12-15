@@ -415,6 +415,7 @@ R16 五金同理：全单任意页右侧信息栏里把五金厂家/名称写清
 - **R10 判据（防空数组误判）**：判 R10 需**同时查看** `dim_layers_frame` 与 `dim_layers_frame_override`（`facts_summary.json` 中展平为 `dimensions.in_frame_layers` 与 `dimensions.matched_layers` / `dimensions.overridden` / `dimensions.override_ids`）：若 `YQ_DIM` 在 `dim_layers_frame` 中，**或** `matched_layers` 非空且剩余 `dim_layers_frame` 为空 `[]`（或不含未放行的客户旧标注层），则 **R10 通过**并将对应 `override_id` 写入 `report.json.policy_overrides[]`；**切忌因剔除特批放行图层后 `dim_layers_frame == []` 而误判命中 R10**。原图区那几百条旧标注不算数，别用全局 `dim_layers`。
 - **R1 经销商名机检有限**：`门店信息` 正则只认「经销/代理/专卖店/门店/加盟/展厅」这类字眼，抓不到「某经销商」这种纯品牌名。所以 R1 实际是人工判：**只看图框内的图签抬头与图框内文字**，原图头部那块带 LOGO 的品牌区不判。
 - **E1 字高审核已正式停用（v2.4.1）**：标注、正文与表头字高（原 `h < 60`）均不再审核，不得作为扣分项或问题写入 `issues[]` 或 `scores[E].items`（`validate_report.py` 会直接拦截 `E1`）。
+- **不检查视图说明文字重叠或压线**：立面图、结构图等视图内的说明文字/工艺标注相互重叠或压线不作为审图检查项，不扣分、不写入 `issues[]` 或 `manual[]`。
 - **打印样式（原 R12，现 E2，1 分）**：DXF 无法判，只能查 PDF 属性；未提供 PDF 时按 50% 给分并在人工复核里注明。
 - **原图区的问题不进报告正文**：`contact_hits_original` / `other_hits_original` 里再扎眼的东西（经销商名、设计师手机号）也**不得**写进 `redlines[]` 或 `issues[]`，更不能因此扣分。要说明「本次未对原图区判定」，写进 `manual[]` 一句即可。
 - **制图栏电话是放行项，不是问题项**：`allowed: true` 的命中不要写进任何问题列表，可以写进报告亮点（「制图栏署名齐全，便于售后追溯」）。

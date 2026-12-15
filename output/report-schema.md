@@ -24,7 +24,7 @@
   "scores": [
     { "name": "A 图框与页面", "get": 19, "max": 25, "note": "泛微图框可用；一框一柜；页码空",
       "items": [
-        { "id": "A1", "name": "标准图框与模板", "get": 7.5, "max": 10 },
+        { "id": "A1", "name": "标准图框（泛微图框-2026新）", "get": 7.5, "max": 10 },
         { "id": "A2", "name": "一框一柜布满", "get": 8, "max": 8 },
         { "id": "A4", "name": "命名与页码", "get": 3.5, "max": 7 }
       ] },
@@ -90,6 +90,7 @@
   - `contact_hits[].allowed == true`（制图栏署名电话）不得进 `issues[]`。
   - `kind == "cover"`（非柜体/花色表/汇总表页）不得因留白过多写入 A2 扣分或 `issues[]`。
   - **普通订单不判 R3，且安装地址不查省/市**：严禁在 `issues[]`、`scores[].note`、`manual[]` 或 `line` 中输出「未写省/市」「普通订单不判 R3」类无效说明。
+  - **不检查视图说明文字重叠或压线**：不得把「立面/结构图说明文字相互重叠或压线」写入 `issues[]`、`scores[].note` 或 `manual[]`。
 - **页码口径**：`pages` / `page_notes` / 证据里的「第 N 页」一律用 `facts.json` 的**原始页序**（1 起）。
   报告展示时复核页会从 1 重新编号，页头会并排标「原第 N 页」，两者不要混用。
 - `where` 的写法要能解析出页码：`"第1–7页 · 订单编号"`、`"第3、4页 · 设计信息"`。
@@ -112,6 +113,6 @@
 - **`issues[].bbox` / `issues[].xy` / `issues[].marks`**：可直接透传精确 DXF 坐标或包围盒（如 `{"bbox": [x0, y0, x1, y1]}`），`auto_marks.py` 会优先按精确坐标画框，避免关键字模糊匹配。
 - **`overrides[]`（视觉复核推翻机检留痕）**：仅用于视觉复核人工改判机检结论时的留痕数组，每项必填 `{ "clause", "from", "to", "reason" }`（可选 `image` / `pages`）；`build_html.py` 会在报告中自动渲染「机检 vs 复核差异」小节，`validate_report.py` 也会校验其结构。
 - **`policy_overrides[]`（局部口径覆盖留痕）**：专用于 `standards/overrides/` 特批口径放宽的披露数组。
-  - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R14"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
+  - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R16"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
   - **强制留痕约束**：凡 `facts.json.active_overrides[]` 中存在 `applied_effects` 非空的条目（或 `cabinets.json[].override_ids` 非空），写 `report.json` 时**必须如实写入 `policy_overrides[]`**，并在 `report.json.line` 中显性注明「含 N 项特批口径放宽」。遗漏时 `validate_report.py` 默认报 warning，`--strict` 模式下直接阻断（error）。
   - ⚠️ **严禁双数组混用**：`overrides[]` **只记「视觉复核推翻机检结论」**，`policy_overrides[]` **只记「`standards/overrides/` 局部口径覆盖」**，两者在 `validate_report.py` 与 HTML 报告中严格分轨渲染与校验，绝不可互塞。
