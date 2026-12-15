@@ -25,7 +25,7 @@
 | `publish_vendor.py` | 本地二进制 | 生成/更新 `vendor/vendor.json` 清单 | 发版时 |
 | `package_skill.py` | 输出目录 + `[--wrapped]` + `[--no-vendor]` | 可分发 zip + SHA256（默认裸根；`--no-vendor` 仍保留 `vendor/vendor.json`） | 发版时 |
 | `publish_release.py` | `--zip` / `--asset` / `--manifest-only` | 发布 GitHub Release 并回写 `release/manifest.json` | 发版时 |
-| `update_skill.py` | `--check` / `--update` / `--clean-only` | 云端版本检查、原子替换与旧版本目录清理 | 发版后 / 启动检查 |
+| `update_skill.py` | `--auto` / `--check` / `--update` / `--clean-only` / `[--quiet]` | 开工前自动静默升级（含 5 条安全护栏与失败降级）、手动版本检查、原子替换与旧版本目录清理 | 启动检查 / 发版后 |
 
 ## vendor 二进制：内置优先，缺失按需下载
 
@@ -88,3 +88,4 @@ DWG ──dwg2dxf──> drawing.dxf ──render_pages──> pageN.svg + pages
 - **`tools/validate_report.py`**：校验 `report.json` 是否符合铁律（禁止第 0 页写入、禁用 R8/R11/R12、跳过作废页、五组分数与总分一致、校验 `overrides[]` 与 `policy_overrides[]` 结构并交叉检查生效局部覆盖是否漏报），`workflow/report.py` 默认自动调用。
 - **`tools/visual_verify.py`**：自动筛选存疑页（`--auto`）或按指定页/区域导出高清白底 PNG，输出 `visual/visual_checks.json` 供多模态模型二次视觉复核；支持上层通过 `run(doc, outdir, ...)` 传入已加载 `ezdxf` `doc` 对象免重复解析（依赖 `matplotlib`，缺失时经 `check_env.py` 给出友好安装提示）。
 - **`tools/check_env.py`**：纯标准库实现，检查 Python ≥ 3.10、核心依赖（`ezdxf`/`olefile`/`Pillow`）、可选视觉复核依赖（`matplotlib`）及 `cadcraft`/`ODA` 转换器就绪状态；`run_all.py` 与 `visual_verify.py` 启动前自动预检，绝不静默安装，需用户显式执行 `--install`（或 `--install --with-visual`）才安装。
+- **`tools/update_skill.py`（v2.4.2 增强）**：新增 `--auto` 自动静默升级与 `--quiet` 单段 JSON 静默输出，内置 5 条护栏（`DWG_AUDIT_NO_AUTO_UPDATE=1`、`auto_update: false`、`.git` 仓库自保护、强制 SHA256 + 失败回滚清残骸、检查 10s / 下载 120s 超时且异常退出码 0 静默降级）。

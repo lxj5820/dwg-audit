@@ -1,5 +1,21 @@
 # 版本记录
 
+## 2.4.2 — 2026-12-15
+
+自动静默升级上线与更新器安全加固（回归测试 **377 → 404 项**，+27 项）：
+
+- **新特性 · `update_skill.py --auto` 自动静默升级与 `--quiet` 模式**（`tools/update_skill.py`、`manifest.json`）：
+  - 开工前单次执行 `python tools/update_skill.py --auto`（默认开启 `--quiet` 仅输出单段 JSON），有新版时自动完成校验、备份、原子替换与旧备份清理，无须打断用户确认。
+  - 内置 **5 条安全护栏**：`DWG_AUDIT_NO_AUTO_UPDATE=1` 环境变量关闭（`skipped_disabled`）、`manifest.json` 中 `update.auto_update: false` 关闭（`skipped_disabled`）、安装目录含 `.git` 本地开发仓库自保护（`skipped_git_repo`）、强制 SHA256 校验与失败自动回滚清残骸、独立超时控制（检查 10s / 下载 120s）且任何异常均捕获降级为 `skipped_error`（退出码 `0`，绝不阻断审图）。
+- **安全加固 · 占位域名全来源拦截、回滚残骸清理与 POSIX symlink 校验**（`tools/update_skill.py`）：
+  - 统一对所有清单 URL 来源（本地 `manifest.json`、`--manifest-url`、环境变量 `DWG_AUDIT_MANIFEST_URL`）拦截 `example.com` 等占位域名；
+  - `--auto` 升级失败回滚后自动清理遗留的 `.bak-` / `.failed-` 残骸目录；
+  - 补齐 zip 成员 POSIX 符号链接（symlink）校验拦截。
+- **文档与版本同步**（`SKILL.md`、`workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`、`manifest.json`）：
+  - `SKILL.md`「启动检查」全面切为 `--auto` 自动静默升级策略（升级后重新读取新版 `SKILL.md` 与 `standards/` 直接进入审图，明确一次会话仅开工前跑一次与关闭方式）；
+  - 同步更新 `workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`（适用版本升至 v2.4.2）及三处版本号至 `2.4.2`。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 `update_skill --auto` 全分支（护栏、占位域名拦截、回滚清残骸、POSIX symlink 等）27 项断言，总计 **404/404 全部通过**。
+
 ## 2.4.1 — 2026-12-14
 
 审图口径精简收口与一线实图痛点修复（有效红线 13 → 12 条，有效计分点 35 → 34 项，回归测试 **334 → 377 项**）：

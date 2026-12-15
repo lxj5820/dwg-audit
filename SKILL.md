@@ -2,8 +2,8 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.4.1
-updated: 2026-12-14
+version: 2.4.2
+updated: 2026-12-15
 author: 薛健
 category: office
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -14,7 +14,7 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 
 # DWG 深化图纸验收
 
-> 版本 **2.4.1** · 变更见 `CHANGELOG.md`
+> 版本 **2.4.2** · 变更见 `CHANGELOG.md`
 
 把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
 
@@ -68,7 +68,8 @@ python tests/test_regression.py
 # 只要 HTML、不要自动标注时
 python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<输出>.html" --single
 
-# 检查/安装新版本（云端清单默认指向 GitHub Releases）
+# 检查/自动静默升级/手动安装新版本（云端清单默认指向 GitHub Releases）
+python tools/update_skill.py --auto           # 开工前自动静默升级（含 .git 仓库保护与失败静默降级）
 python tools/update_skill.py --check          # 只报版本差异，不改动任何文件
 python tools/update_skill.py --update --yes   # 备份 → 换目录 → 失败自动回滚 → 自动清旧版本
 python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.failed-（不联网）
@@ -79,22 +80,21 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 
 > **审图读取建议**：判定红线时优先读取精简版 `facts_summary.json` 与 `cabinets.json`，仅在需要核对某页原始文字坐标时再查阅完整 `facts.json`。遇到信息栏配对为空、视图缺失（含 `door_assumed: true` 需确认是否真带门）或联系方式归属存疑时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 并结合视觉复核，降低纯文本误判。
 
-## 启动检查（每次开工前跑一次，不打扰用户）
+## 启动检查（开工前自动静默升级，不打扰用户）
 
-开工前先跑 `python tools/update_skill.py --check`，按返回结果分流：
+开工前先跑一次 `python tools/update_skill.py --auto`（默认带 `--quiet` 输出单段 JSON，含 5 条护栏、异常退出码 0 静默降级），按返回结果分流：
 
-| `--check` 结果 | 该怎么做 |
+| `--auto` 返回 `status` | 该怎么做 |
 |---|---|
-| `status: ok` 且版本相同 | **什么都不说**，直接进入审图 |
-| `status: ok` 且 `remote > local` | 一句话提示：「dwg-audit 有新版 X.Y.Z（当前 A.B.C），要更新吗？」等用户决定，**不要自动 `--update`** |
-| 报「占位地址 / 未配置」、网络失败、HTTP 4xx/5xx | **静默跳过**，继续审图。更新检查失败绝不允许打断或延迟正事 |
-| `--check` 环境本身有问题（缺 python、脚本不存在） | 静默跳过，不要花时间排查 |
+| `up_to_date` | **什么都不说**，直接进入审图 |
+| `updated` | **已完成自动静默升级**，重新读取新版 `SKILL.md` 与 `standards/` 后直接进入审图（无需停下询问，可顺带一句话告知「已自动升级至 X.Y.Z」） |
+| `skipped_git_repo` / `skipped_disabled` / `skipped_error` | 本地 `.git` 开发库、关闭开关、或断网/超时/校验失败（已自动回滚清理残骸）→ **静默跳过**，继续用当前版本审图，绝不打断正事 |
+| 环境本身有问题（缺 python、脚本不存在） | 静默跳过，不要花时间排查 |
 
 硬规矩：
 
-- **只查不装**。`--update` 必须由用户明确说「更新」才执行（它会整体替换技能目录）。
-- 一次会话只查一次，不要每页/每步都查。
-- 用户明确说「不要检查更新」「离线跑」时，整轮跳过，不再提示。
+- **一次会话只在开工前跑一次，绝不在审图跑了一半时升级**（避免同一次审图前后口径/脚本不一致）。
+- **关闭方式**：用户明确说「不要检查更新」「不要更新」「离线跑」时整轮跳过；也可通过环境变量 `DWG_AUDIT_NO_AUTO_UPDATE=1` 或 `manifest.json` 中 `update.auto_update: false` 持久关闭（离线不联网、不改文件）。
 
 ## 去哪读什么
 
