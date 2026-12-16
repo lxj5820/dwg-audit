@@ -21,7 +21,7 @@
 ## 二、怎么开始用（3 步出报告）
 
 ### 第 1 步：确认已安装 & 保持最新版本
-- 首次使用：获取最新完整包 `dwg-audit-<版本号>.zip`（内置两套 DWG 转换器，**无需另装 CAD 或 ODA**），解压到 WorkBuddy 技能目录（如 `C:\Users\<用户名>\.workbuddy\skills\dwg-audit`）。若拿到的是轻量包（lite），首次跑普通图纸会自动按清单下载 `cadcraft`，但处理天正/浩辰图仍建议用完整包或本机安装 ODA。
+- 首次使用：获取最新完整包 `dwg-audit-<版本号>.zip`（内置两套 DWG 转换器，**无需另装 CAD 或 ODA**），解压到 WorkBuddy 技能目录（如 `C:\Users\<用户名>\.workbuddy\skills\dwg-audit`）。若拿到的是轻量包（lite），**开工前检查会自动把它替换为完整包**（版本号相同也会替换，静默完成、不打断审图）；替换前跑普通图纸会按需下载 `cadcraft`，处理天正/浩辰图仍建议完整包或本机 ODA。
 - 环境体检与装依赖：跑审图前工具会自动检查核心 Python 依赖，缺少时会给出友好提示；也可随时手动体检或一键安装：
   - 只读体检：`python tools/check_env.py --check`
   - 一键装核心依赖：`python tools/check_env.py --install`

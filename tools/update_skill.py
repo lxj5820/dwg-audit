@@ -104,6 +104,33 @@ def read_local_version(root: Path) -> str:
     raise UpdateError("本地没有找到版本号：检查 SKILL.md frontmatter 或 manifest.json")
 
 
+def _bundle_kind(obj: Any) -> str:
+    """读取 bundle.kind；缺省/非对象/非法值一律按 full 处理（兼容历史清单与历史包）。"""
+    bundle = obj.get("bundle") if isinstance(obj, dict) else None
+    kind = str(bundle.get("kind") or "full").strip().lower() if isinstance(bundle, dict) else "full"
+    return kind if kind in ("lite", "full") else "full"
+
+
+def local_bundle_kind(local: Dict[str, Any]) -> str:
+    return _bundle_kind(local)
+
+
+def remote_bundle_kind(remote: Dict[str, Any]) -> str:
+    return _bundle_kind(remote)
+
+
+def needs_update(cmp: int, local_kind: str, remote_kind: str, force: bool = False) -> bool:
+    """是否需要升级：有新版，或同版本但本地 lite、云端 full（lite 自动换完整版）。
+
+    cmp > 0（本地版本更高）永不降级；force 仅用于显式手动更新。
+    """
+    if force:
+        return True
+    if cmp < 0:
+        return True
+    return cmp == 0 and local_kind == "lite" and remote_kind == "full"
+
+
 def default_install_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -456,6 +483,9 @@ def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any])
     remote = parse_remote_manifest(data)
     remote_version = str(remote["version"])
     cmp = compare_versions(local_version, remote_version)
+    local_kind = local_bundle_kind(local)
+    remote_kind = remote_bundle_kind(remote)
+    available = needs_update(cmp, local_kind, remote_kind)
     result = {
         "status": "ok",
         "name": SKILL_NAME,
@@ -463,8 +493,10 @@ def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any])
         "local_version": local_version,
         "remote_version": remote_version,
         "manifest_url": final_url,
-        "available": cmp < 0,
-        "up_to_date": cmp >= 0,
+        "available": available,
+        "up_to_date": not available,
+        "local_bundle": local_kind,
+        "remote_bundle": remote_kind,
         "updated": remote.get("updated"),
         "changelog_url": remote.get("changelog_url"),
     }
@@ -484,11 +516,15 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
     remote_version = str(remote["version"])
 
     cmp = compare_versions(local_version, remote_version)
-    if cmp >= 0 and not args.force:
+    local_kind = local_bundle_kind(local)
+    remote_kind = remote_bundle_kind(remote)
+    if not needs_update(cmp, local_kind, remote_kind, force=bool(args.force)):
         return {
             "status": "up_to_date",
             "local_version": local_version,
             "remote_version": remote_version,
+            "local_bundle": local_kind,
+            "remote_bundle": remote_kind,
         }
 
     package_url = resolve_reference(final_url, str(remote["package_url"]))
@@ -532,6 +568,8 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
                 "package_url": package_url,
                 "sha256": actual_sha,
                 "changelog_url": remote.get("changelog_url"),
+                "bundle_from": local_kind,
+                "bundle_to": remote_kind,
             }
         )
         # 更新成功后顺手清掉旧版本目录（备份 / 占用残留），避免 skills/ 越堆越大
@@ -615,11 +653,16 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
         remote = parse_remote_manifest(data)
         remote_version = str(remote["version"])
 
-        if compare_versions(local_version, remote_version) >= 0:
+        cmp = compare_versions(local_version, remote_version)
+        local_kind = local_bundle_kind(local_cfg)
+        remote_kind = remote_bundle_kind(remote)
+        if not needs_update(cmp, local_kind, remote_kind):
             return {
                 "status": "up_to_date",
                 "local_version": local_version,
                 "remote_version": remote_version,
+                "local_bundle": local_kind,
+                "remote_bundle": remote_kind,
             }
 
         # --auto 模式下强制要求 SHA256，绝不允许跳过校验
@@ -646,6 +689,14 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
             validate_zip(zip_path)
             stage, extracted = extract_zip(zip_path, parent)
 
+            # 防环：云端声明 full 的包内 manifest 必须也是 full；lite 包自我声明 full 会造成升级后仍是 lite。
+            # 抛错由护栏 5 静默回滚，原目录保持完好。
+            packed_kind = _bundle_kind(read_json(extracted / "manifest.json"))
+            if remote_kind == "full" and packed_kind != "full":
+                raise UpdateError(
+                    "升级包 bundle.kind=%s，与云端清单声明的 full 不一致，拒绝替换" % packed_kind
+                )
+
             preserve = update_cfg.get("preserve") or PRESERVE_DEFAULT
             replaced = replace_install_dir(install_dir, extracted, remote_version, preserve)
             result: Dict[str, Any] = {
@@ -656,6 +707,8 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
                 "sha256": actual_sha,
                 "manifest_url": final_url,
                 "package_url": package_url,
+                "bundle_from": local_kind,
+                "bundle_to": remote_kind,
             }
             if remote.get("changelog_url"):
                 result["changelog_url"] = remote["changelog_url"]

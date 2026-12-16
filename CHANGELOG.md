@@ -1,6 +1,6 @@
 # 版本记录
 
-## 2.5.0 — 2026-12-16三视图总体尺寸核对升级与图框插入缩放特批（回归测试 **406 → 429 项**，+23 项）：
+## 2.5.0 — 2026-12-16三视图总体尺寸核对升级、图框插入缩放特批与 lite 自动换完整版（回归测试 **406 → 445 项**，+39 项）：
 
 - **口径升级 · R17 三视图总体尺寸核对**（`tools/audit.py`、`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：
   - 由旧「最近视图标题归组 + 出候选」重写为结构化三轴核对：按标注包围盒间隙聚类视图区域，绑定 `view_type`/`face_id` 并隔离附件小件；单页执行长对正（总宽 W）、高平齐（总高 H）、宽相等（总深 D，支持多深集合包含校验），统一容差 ±2.0mm。
@@ -11,7 +11,8 @@
   - 局部覆盖白名单新增 `A1.max_frame_scale`（标量，仅允许 `[30.0, 60.0]`；`disable`/`allow_none`/`allow_non_uniform` 等越权子键 Fail-Closed 拒载），高优胜出并记 `shadowed_by`。
   - 运行时 `_apply_template_overrides` 仅在存在图框块且确有原先超限页被放行时才放宽上限，保留 `raw_scale_limit`/`raw_scale_exceeded_pages` 原值并写入 `applied_effects`（clause=`A1`）；`frame_state=="none"`（无图框块）与非等比缩放页**绝不放宽**，双轨留痕转入 `policy_overrides[]`。
 - **文档与版本同步**（`SKILL.md`、`docs/USER_GUIDE.md`、`manifest.json`）：版本号升至 `2.5.0`；`SKILL.md` 增 R17/A1 查读入口，标准与报告 schema 明确 R17 只提示、A1 缩放非红线。
-- **回归测试扩充**（`tests/test_regression.py`）：新增 R17 三轴判定/工艺口径差/宽相等 depth 核对与 A1 缩放判定、特批放宽、参数边界 Fail-Closed 共 23 项断言。
+- **新特性 · lite 版开工自动替换为完整版**（`tools/package_skill.py`、`tools/publish_release.py`、`tools/update_skill.py`、`SKILL.md`）：lite 包打包时写入 `bundle.kind: "lite"`（不再谎报 full），发布清单按 zip 名写入 `bundle.kind`；`update_skill.py --auto` 在**版本号相同但本地 lite、云端 full** 时也执行静默替换，返回 `bundle_from`/`bundle_to`，沿用既有 `updated` 路由重新读取 SKILL.md。解压后校验包内 bundle 防环，历史清单无 `bundle` 字段时按 full 兼容；5 条护栏、强制 SHA256、`_user_meta.json` 保留与原子回滚不变。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 R17 三轴判定/工艺口径差/宽相等 depth 核对、A1 缩放判定/特批放宽/参数边界 Fail-Closed，以及 lite→full 端到端替换、防环、护栏与 bundle 元数据共 39 项断言。
 
 ## 2.4.2 — 2026-12-15
 

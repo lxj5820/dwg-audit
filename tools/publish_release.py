@@ -130,6 +130,12 @@ def sha256_of(path):
     return h.hexdigest()
 
 
+def bundle_from_zip_name(name):
+    """从 zip 文件名判定包类型（lite 包后缀 -lite / -lite-wrapped）。"""
+    base = os.path.basename(str(name or ""))
+    return "lite" if re.search(r"-lite(?:-wrapped)?\.zip$", base, re.I) else "full"
+
+
 # ---------------------------------------------------------------- 主流程
 def ensure_release(repo, token, tag, version, body, dry):
     url = "https://api.github.com/repos/%s/releases" % repo
@@ -180,7 +186,7 @@ def upload_asset(repo, token, rel, zip_path, dry, force):
     return asset
 
 
-def write_manifest(repo, token, version, package_url, zip_sha, dry):
+def write_manifest(repo, token, version, package_url, zip_sha, dry, zip_name=""):
     changelog_url = "https://raw.githubusercontent.com/%s/main/CHANGELOG.md" % repo
     manifest = {
         "name": "dwg-audit",
@@ -189,6 +195,8 @@ def write_manifest(repo, token, version, package_url, zip_sha, dry):
         "package_url": package_url,
         "sha256": zip_sha,
         "changelog_url": changelog_url,
+        # 供 lite 安装识别「云端已有完整包」：同版本也会触发自动替换
+        "bundle": {"kind": bundle_from_zip_name(zip_name)},
     }
     text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     api_url = "https://api.github.com/repos/%s/contents/%s" % (repo, MANIFEST_PATH)
@@ -273,7 +281,8 @@ def main():
         need(args.zip or zip_sha, "manifest-only 也要 --zip 以便算 sha256")
         zip_sha = sha256_of(args.zip)
 
-    manifest = write_manifest(repo, token, version, package_url, zip_sha, args.dry_run)
+    manifest = write_manifest(repo, token, version, package_url, zip_sha, args.dry_run,
+                              os.path.basename(args.zip or ""))
 
     raw_manifest = "https://raw.githubusercontent.com/%s/main/%s" % (repo, MANIFEST_PATH)
     print("\n完成。技能端应把 manifest.json 的 update.manifest_url 设为：")

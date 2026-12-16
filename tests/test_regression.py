@@ -4084,7 +4084,7 @@ def test_v241_plain_text_title_block_cover_and_bottom_filter():
 # --------------------------------------------------------------------------
 def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
                           manifest_url=None, auto_update=True,
-                          user_meta=None, extra_files=None):
+                          user_meta=None, extra_files=None, bundle_kind=None):
     """在临时目录构造离线模拟的 skill 安装目录。"""
     from pathlib import Path
 
@@ -4102,6 +4102,8 @@ def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
         "version": version,
         "update": update_cfg,
     }
+    if bundle_kind is not None:
+        manifest["bundle"] = {"kind": bundle_kind}
     (install_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -4123,7 +4125,8 @@ def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
     return install_dir
 
 
-def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_files=None):
+def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_files=None,
+                          bundle_kind=None):
     """构造合法的 dwg-audit/ 包装布局更新 zip 并返回其真实 SHA256。"""
     import hashlib
     import zipfile
@@ -4139,6 +4142,8 @@ def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_fi
         "version": version,
         "update": update_cfg,
     }
+    if bundle_kind is not None:
+        manifest["bundle"] = {"kind": bundle_kind}
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             "dwg-audit/manifest.json",
@@ -4153,7 +4158,8 @@ def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_fi
     return hashlib.sha256(zip_path.read_bytes()).hexdigest()
 
 
-def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None):
+def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None,
+                               bundle_kind=None):
     """写出本地 file:// 清单并返回其 file:// URI。"""
     from pathlib import Path
 
@@ -4167,6 +4173,8 @@ def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None
     }
     if sha256 is not None:
         obj["sha256"] = sha256
+    if bundle_kind is not None:
+        obj["bundle"] = {"kind": bundle_kind}
     if extra:
         obj.update(extra)
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -5063,6 +5071,177 @@ def test_v250_a1_override_validation():
           in (30.0, 45.0, 60.0),
           "A1.max_frame_scale 以标量形式进入 merged.scalars",
           "scalars=%r" % (merged.get("scalars"),))
+
+
+# --------------------------------------------------------------------------
+# 用例 39：lite 版开工自动替换为完整版（bundle 元数据 + 同版本升级 + 防环 + 护栏）
+# --------------------------------------------------------------------------
+@case
+def test_lite_auto_upgrade_to_full():
+    from pathlib import Path
+    from unittest import mock
+    import update_skill as us
+    import package_skill as ps
+    import publish_release as pr
+
+    # --- 1) bundle 元数据助手 ---
+    check(ps.bundle_kind(True) == "full" and ps.bundle_kind(False) == "lite",
+          "LITE-1 package_skill.bundle_kind 正确区分 full/lite")
+    check(pr.bundle_from_zip_name("dwg-audit-2.5.0.zip") == "full"
+          and pr.bundle_from_zip_name("dwg-audit-2.5.0-lite.zip") == "lite"
+          and pr.bundle_from_zip_name("dwg-audit-2.5.0-lite-wrapped.zip") == "lite",
+          "LITE-1 publish_release.bundle_from_zip_name 覆盖普通/lite/lite-wrapped")
+
+    zdir = workdir("lite-pkg-meta")
+    mf = os.path.join(zdir, "manifest.json")
+    with open(mf, "w", encoding="utf-8") as fh:
+        json.dump({"name": "dwg-audit", "version": "2.5.0",
+                   "update": {"auto_update": True}}, fh)
+    b_lite = json.loads(ps.manifest_bytes_for_bundle(mf, False).decode("utf-8"))
+    b_full = json.loads(ps.manifest_bytes_for_bundle(mf, True).decode("utf-8"))
+    check(b_lite.get("bundle", {}).get("kind") == "lite"
+          and b_lite["bundle"]["vendor"] == []
+          and b_lite.get("version") == "2.5.0"
+          and b_full.get("bundle", {}).get("kind") == "full",
+          "LITE-1 package_skill 打包时改写 bundle.kind 且保留其他字段",
+          "lite=%r full=%r" % (b_lite, b_full))
+
+    with mock.patch.object(pr, "api", return_value=(200, {"sha": "x"})):
+        pub = pr.write_manifest("lxj5820/dwg-audit", "token", "2.5.0",
+                                "https://example.invalid/a.zip", "abc", True,
+                                "dwg-audit-2.5.0-lite.zip")
+    check((pub.get("bundle") or {}).get("kind") == "lite",
+          "LITE-1 publish_release.write_manifest 按 zip 名写入 bundle.kind=lite",
+          "pub=%r" % pub)
+
+    # --- 2) 同版本 lite→full 端到端 ---
+    d = workdir("lite-up-full")
+    remote = Path(d) / "remote"
+    remote.mkdir(parents=True, exist_ok=True)
+    zip_full = remote / "dwg-audit-2.5.0.zip"
+    # 清单 URI 可先由目标路径算出，再写进 full 包内，确保替换后的第二次 --auto 仍能自查
+    uri = (remote / "manifest.json").resolve().as_uri()
+    sha = _upd_make_release_zip(
+        zip_full, version="2.5.0", bundle_kind="full", manifest_url=uri,
+        extra_files={"full_only.txt": "FULL-PAYLOAD",
+                     "vendor/cadcraft/cli.exe": "converter"},
+    )
+    _upd_write_remote_manifest(
+        remote / "manifest.json", version="2.5.0",
+        package_url=zip_full.resolve().as_uri(), sha256=sha, bundle_kind="full",
+    )
+    user_meta = {"user": "测试用户乙", "prefs": {"theme": "night"}}
+    install = _upd_make_install_dir(
+        d, version="2.5.0", bundle_kind="lite", manifest_url=uri,
+        user_meta=user_meta, extra_files={"lite_only.txt": "OLD"},
+    )
+
+    rc, obj, ok, out, err = _upd_run_auto_cli(install)
+    check(rc == 0 and ok and err == "" and "Traceback" not in out + err,
+          "LITE-2 同版本 lite→full --auto 静默执行、退出码 0、单行 JSON",
+          "rc=%r ok=%r out=%r err=%r" % (rc, ok, out, err))
+    check(isinstance(obj, dict) and obj.get("status") == "updated"
+          and obj.get("from_version") == "2.5.0" and obj.get("to_version") == "2.5.0"
+          and obj.get("bundle_from") == "lite" and obj.get("bundle_to") == "full"
+          and obj.get("sha256") == sha,
+          "LITE-2 返回 status=updated 且 bundle_from=lite/bundle_to=full（版本不变）",
+          "obj=%r" % (obj,))
+    new_manifest = json.loads((install / "manifest.json").read_text(encoding="utf-8"))
+    check((new_manifest.get("bundle") or {}).get("kind") == "full"
+          and (install / "full_only.txt").read_text(encoding="utf-8") == "FULL-PAYLOAD"
+          and (install / "vendor" / "cadcraft" / "cli.exe").is_file()
+          and not (install / "lite_only.txt").exists(),
+          "LITE-2 本地已替换为完整版：新增转换器与 full 专属文件、lite 文件消失",
+          "manifest=%r" % new_manifest)
+    check(json.loads((install / "_user_meta.json").read_text(encoding="utf-8")) == user_meta,
+          "LITE-2 _user_meta.json 在 bundle 替换后完整保留",
+          "got=%r want=%r" % (
+              json.loads((install / "_user_meta.json").read_text(encoding="utf-8")), user_meta))
+    leftovers = [n for n in os.listdir(d)
+                 if n.startswith(("dwg-audit.bak-", "dwg-audit.old-", "dwg-audit.failed-",
+                                  ".dwg-audit-download-", ".dwg-audit-stage-"))]
+    check(leftovers == [],
+          "LITE-2 bundle 替换完成后无 .bak-/.old-/.failed- 与临时目录残骸",
+          "leftovers=%r" % leftovers)
+
+    # --- 3) 防环：二次 --auto 不再替换 ---
+    snap_before = _upd_snapshot_dir(install)
+    rc2, obj2, ok2, _, _ = _upd_run_auto_cli(install)
+    check(rc2 == 0 and ok2 and obj2.get("status") == "up_to_date"
+          and obj2.get("local_bundle") == "full" and obj2.get("remote_bundle") == "full",
+          "LITE-3 二次 --auto 判 up_to_date，不再触发 bundle 替换",
+          "obj=%r" % obj2)
+    check(_upd_snapshot_dir(install) == snap_before,
+          "LITE-3 二次 --auto 对安装目录零改动（防环验证）")
+
+    # --- 4) 不触发替换的分支 ---
+    def _run_pair(tag, local_kind, local_ver, remote_kind, remote_ver):
+        dd = workdir("lite-pair-" + tag)
+        rr = Path(dd) / "remote"
+        z = rr / ("dwg-audit-%s.zip" % remote_ver)
+        sh = _upd_make_release_zip(z, version=remote_ver, bundle_kind=remote_kind)
+        u = _upd_write_remote_manifest(rr / "manifest.json", version=remote_ver,
+                                       package_url=z.resolve().as_uri(), sha256=sh,
+                                       bundle_kind=remote_kind)
+        ins = _upd_make_install_dir(dd, version=local_ver, bundle_kind=local_kind,
+                                    manifest_url=u)
+        _rc, _obj, _ok, _out, _err = _upd_run_auto_cli(ins)
+        return _obj or {}
+
+    o1 = _run_pair("full-local", "full", "2.5.0", "lite", "2.5.0")
+    o2 = _run_pair("lite-remote", "lite", "2.5.0", "lite", "2.5.0")
+    o3 = _run_pair("local-newer", "lite", "2.6.0", "full", "2.5.0")
+    check(o1.get("status") == "up_to_date" and o2.get("status") == "up_to_date"
+          and o3.get("status") == "up_to_date",
+          "LITE-4 full→远端 lite、lite→远端 lite、本地版本更高均不替换/不降级",
+          "o1=%r o2=%r o3=%r" % (o1, o2, o3))
+
+    # 历史远端清单无 bundle 字段时按 full 处理，lite 安装仍可升级
+    d4 = workdir("lite-legacy-remote")
+    rr4 = Path(d4) / "remote"
+    z4 = rr4 / "dwg-audit-2.5.0.zip"
+    sh4 = _upd_make_release_zip(z4, version="2.5.0")   # 包内也无 bundle → 视为 full
+    u4 = _upd_write_remote_manifest(rr4 / "manifest.json", version="2.5.0",
+                                    package_url=z4.resolve().as_uri(), sha256=sh4)
+    ins4 = _upd_make_install_dir(d4, version="2.5.0", bundle_kind="lite", manifest_url=u4)
+    _rc4, o4, _ok4, _, _ = _upd_run_auto_cli(ins4)
+    check(o4.get("status") == "updated" and o4.get("bundle_to") == "full",
+          "LITE-4 历史远端清单无 bundle 时按 full 处理，lite 安装照常升级",
+          "obj=%r" % o4)
+
+    # --- 5) 护栏仍生效 ---
+    d5 = workdir("lite-git-guard")
+    ins5 = _upd_make_install_dir(d5, version="2.5.0", bundle_kind="lite", manifest_url=uri)
+    (ins5 / ".git").mkdir()
+    _rc5, o5, _ok5, _, _ = _upd_run_auto_cli(ins5)
+    check(o5.get("status") == "skipped_git_repo",
+          "LITE-5 lite 安装仍受 .git 开发库护栏保护",
+          "obj=%r" % o5)
+
+    d6 = workdir("lite-bad-sha")
+    rr6 = Path(d6) / "remote"
+    z6 = rr6 / "dwg-audit-2.5.0.zip"
+    sh6 = _upd_make_release_zip(z6, version="2.5.0", bundle_kind="full")
+    u6 = _upd_write_remote_manifest(rr6 / "manifest.json", version="2.5.0",
+                                    package_url=z6.resolve().as_uri(),
+                                    sha256="0" * 64, bundle_kind="full")
+    ins6 = _upd_make_install_dir(d6, version="2.5.0", bundle_kind="lite", manifest_url=u6)
+    snap6 = _upd_snapshot_dir(ins6)
+    _rc6, o6, _ok6, _, _ = _upd_run_auto_cli(ins6)
+    check(o6.get("status") == "skipped_error" and _upd_snapshot_dir(ins6) == snap6,
+          "LITE-5 SHA256 校验失败时 lite 安装静默跳过且原目录无损",
+          "obj=%r" % o6)
+
+    # --- 6) do_check 也报告 bundle 升级可用性（用未升级的 lite 安装） ---
+    d7 = workdir("lite-check")
+    ins7 = _upd_make_install_dir(d7, version="2.5.0", bundle_kind="lite", manifest_url=uri)
+    args = us.build_parser().parse_args(["--check", "--install-dir", str(ins7)])
+    checked = us.do_check(args, ins7, json.loads(
+        (ins7 / "manifest.json").read_text(encoding="utf-8")))
+    check(checked.get("available") is True and checked.get("up_to_date") is False
+          and checked.get("local_bundle") == "lite" and checked.get("remote_bundle") == "full",
+          "LITE-6 do_check 在 lite→full 同版本场景报告 available=True 与 bundle 字段",
+          "checked=%r" % checked)
 
 
 # --------------------------------------------------------------------------

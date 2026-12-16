@@ -87,7 +87,7 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 | `--auto` 返回 `status` | 该怎么做 |
 |---|---|
 | `up_to_date` | **什么都不说**，直接进入审图 |
-| `updated` | **已完成自动静默升级**，重新读取新版 `SKILL.md` 与 `standards/` 后直接进入审图（无需停下询问，可顺带一句话告知「已自动升级至 X.Y.Z」） |
+| `updated` | **已完成自动静默升级**，重新读取新版 `SKILL.md` 与 `standards/` 后直接进入审图（无需停下询问，可顺带一句话告知「已自动升级至 X.Y.Z」）。**lite 包在版本号相同但云端为完整包时也会自动替换**：结果带 `bundle_from=lite` / `bundle_to=full`，按同样动作重新读取 SKILL.md |
 | `skipped_git_repo` / `skipped_disabled` / `skipped_error` | 本地 `.git` 开发库、关闭开关、或断网/超时/校验失败（已自动回滚清理残骸）→ **静默跳过**，继续用当前版本审图，绝不打断正事 |
 | 环境本身有问题（缺 python、脚本不存在） | 静默跳过，不要花时间排查 |
 

@@ -30,7 +30,7 @@
 ## vendor 二进制：内置优先，缺失按需下载
 
 - 完整包里 `vendor/cadcraft/cadcraft-cli.exe` 与 `vendor/odacvt/` 都已内置，`dwg2dxf.find_cadcraft()` / `find_oda()` 直接命中，**不需要联网**。
-- 轻量包（`--no-vendor`）不含二进制，但打包时会**保留 `vendor/vendor.json`**：`find_cadcraft()` 会调 `_autofetch_cadcraft()` 按清单自动下载 `cadcraft` 到 `~/.workbuddy/cache/dwg-audit/vendor`（sha256 校验后原子替换）；天正/浩辰图仍需本机 ODA 或完整包。
+- 轻量包（`--no-vendor`）不含二进制，但打包时会**保留 `vendor/vendor.json`**：`find_cadcraft()` 会调 `_autofetch_cadcraft()` 按清单自动下载 `cadcraft` 到 `~/.workbuddy/cache/dwg-audit/vendor`（sha256 校验后原子替换）；天正/浩辰图仍需本机 ODA 或完整包。lite 包内 `manifest.json.bundle.kind=lite`，开工前 `update_skill.py --auto` 在版本号相同但云端清单声明 `full` 时会静默替换为完整包（返回 `bundle_from/bundle_to`，保留 `_user_meta.json`）。
 - 关闭自动下载：`DWG_AUDIT_NO_AUTOFETCH=1`。手动补装：`python tools/fetch_vendor.py --offline-copy <文件或目录>`。
 - **`vendor.json` 目前只登记 cadcraft**：ODA 没有云端托管地址，需整目录放在 `vendor/odacvt/` 或用 `ODA_CONVERTER` 指向外部安装。
 

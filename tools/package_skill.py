@@ -14,6 +14,7 @@
     · 排除 __pycache__ / *.pyc / *.bak / *.zip / _user_meta.json
     · --no-vendor 生成轻量包（排除 vendor/ 下全部转换器与子目录，仅保留 vendor/vendor.json 以支持按需拉取 cadcraft，约 200MB → 400KB）
 输出: <输出目录>/dwg-audit-<版本>[-wrapped][-lite].zip，并打印 zip 路径、体积、SHA256。
+包内 manifest.json 会按类型写入 bundle.kind（full/lite）：lite 包自报 lite，供 update_skill 开工自动换成完整版。
 """
 import hashlib
 import json
@@ -39,6 +40,28 @@ def read_version():
     if not m:
         raise SystemExit("SKILL.md frontmatter 里没有 version")
     return m.group(1)
+
+
+def bundle_kind(with_vendor=True):
+    """打包类型：完整包 full / lite 包 lite（lite 包缺少内置转换器）。"""
+    return "full" if with_vendor else "lite"
+
+
+def manifest_bytes_for_bundle(path, with_vendor):
+    """按打包类型改写 manifest.json 的 bundle 元数据，其余字段原样保留。
+
+    lite 包必须自报 bundle.kind=lite，否则 update_skill 无法识别并自动换成完整版。
+    """
+    with open(path, encoding="utf-8") as fh:
+        obj = json.load(fh)
+    bundle = obj.get("bundle")
+    if not isinstance(bundle, dict):
+        bundle = {}
+    bundle["kind"] = bundle_kind(with_vendor)
+    if not with_vendor:
+        bundle["vendor"] = []
+    obj["bundle"] = bundle
+    return (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
 def collect(with_vendor=True):
@@ -85,7 +108,10 @@ def main():
     prefix = "%s/" % SKILL_NAME if wrapped else ""
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for full, rel in files:
-            zf.write(full, prefix + rel)
+            if rel == "manifest.json":
+                zf.writestr(prefix + rel, manifest_bytes_for_bundle(full, with_vendor))
+            else:
+                zf.write(full, prefix + rel)
 
     h = hashlib.sha256()
     with open(zip_path, "rb") as fh:

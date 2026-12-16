@@ -89,8 +89,9 @@ python tools/update_skill.py --check --manifest-url "https://raw.githubuserconte
 ```bash
 python tools/package_skill.py "<输出目录>"              # 完整包（裸根，含 cadcraft + odacvt，约 200MB）
 python tools/package_skill.py "<输出目录>" --wrapped    # 旧格式：zip 根多一层 dwg-audit/
-python tools/package_skill.py "<输出目录>" --no-vendor  # 轻量包（400KB 级）：保留 vendor/vendor.json，支持 cadcraft 按需自动下载；天正/浩辰图仍需本机 ODA 或完整包
+python tools/package_skill.py "<输出目录>" --no-vendor  # 轻量包（400KB 级）：保留 vendor/vendor.json，支持 cadcraft 按需自动下载；天正/浩辰图仍需本机 ODA 或完整包。包内 manifest.json 会写入 bundle.kind=lite，供开工自动换成完整版
 ```
+> 发布到 `release/manifest.json` 的必须是**完整包**（不带 `-lite` 后缀）：`publish_release.py` 会从 zip 名写入 `bundle.kind`，lite 安装据此在版本号相同时自动静默替换为完整包。lite zip 单独分发，不要发布到该清单。
 
 2. **发布到 GitHub Releases 并自动回写清单**（默认仓库 `lxj5820/dwg-audit`）：
 
