@@ -38,6 +38,9 @@
     "R10": {
       "extra_allowed_dim_layers": ["EX_DIM_LEGACY"]
     },
+    "A1": {
+      "max_frame_scale": 45.0
+    },
     "notes_for_reviewer": [
       "本文件为有效白名单配置模板，实际登记请删除未获批的规则项，只保留审批单明确同意的放宽范围。"
     ]

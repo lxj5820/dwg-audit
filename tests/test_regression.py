@@ -834,11 +834,14 @@ def test_r2_contact_boundaries():
 
 
 # --------------------------------------------------------------------------
-# 用例 12：R9 / R14 图框与制图模板版本边界
+# 用例 12：R9 图框块名判定边界（不含模板版本字段）
 # --------------------------------------------------------------------------
 @case
 def test_r9_r14_template_and_frame():
-    """R9 图框块名与 v2.4.1 R14 停用口径：只认「泛微图框-2026新」，旧版本字样与无版本标记均判 verdict=ok；旧图框/无图框仍命中 R9。"""
+    """R9 图框块名口径：只认「泛微图框-2026新」，彻底移除 version_markers / version / required_version 字段；旧图框/无图框命中 R9。"""
+    expected_rule = "R9：只判断图框块名为「泛微图框-2026新」"
+    deprecated_keys = ("version_markers", "version", "required_version")
+
     def _run(tag, block_name=None, marker=None):
         d = workdir("tpl-" + tag)
         doc = ezdxf.new("R2010")
@@ -851,45 +854,56 @@ def test_r9_r14_template_and_frame():
                 t.set_placement((100, 100))
             doc.modelspace().add_blockref(block_name, (0, 0))
         write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
-        return analyze(doc, d).get("template") or {}
+        facts = analyze(doc, d)
+        with open(os.path.join(d, "facts_summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+        return facts.get("template") or {}, summary.get("template") or {}
 
-    t1 = _run("ok", "泛微图框-2026新", "泛微-制图模板 2026.11.24更新")
-    check(t1.get("frame_state") == "new" and t1.get("using_new_frame") is True,
-          "R9 新图框「泛微图框-2026新」识别为 frame_state=new", "tpl=%r" % (t1,))
-    check(t1.get("version") == "2026.11.24" and t1.get("verdict") == "ok",
-          "R9 新图框带版本标记 2026.11.24 正确提取且判 verdict=ok", "tpl=%r" % (t1,))
+    def _check_clean(tpl, sum_tpl, tag_desc):
+        check(all(k not in tpl for k in deprecated_keys)
+              and all(k not in sum_tpl for k in deprecated_keys)
+              and tpl.get("rule") == expected_rule
+              and sum_tpl == tpl,
+              "R9 %s：facts.template 与 facts_summary.template 不含已移除模板版本字段且 rule 对齐" % tag_desc,
+              "tpl=%r sum_tpl=%r" % (tpl, sum_tpl))
 
-    t2 = _run("slash", "泛微图框-2026新", "泛微-制图模板 2026/12/01更新")
-    check(t2.get("frame_state") == "new" and t2.get("version") == "2026/12/01",
-          "R9 斜杠版本写法 2026/12/01 仍作为参考字段被提取", "tpl=%r" % (t2,))
-    check(t2.get("verdict") == "ok",
-          "R9 新图框带 2026/12/01 判 verdict=ok", "tpl=%r" % (t2,))
+    t1, s1 = _run("ok", "泛微图框-2026新", "泛微-制图模板 2026.11.24更新")
+    check(t1.get("frame_state") == "new" and t1.get("using_new_frame") is True
+          and t1.get("verdict") == "ok",
+          "R9 新图框「泛微图框-2026新」识别为 frame_state=new 且 verdict=ok", "tpl=%r" % (t1,))
+    _check_clean(t1, s1, "新图框含版本字样")
 
-    t3 = _run("oldver", "泛微图框-2026新", "泛微-制图模板 2026.8.17更新")
+    t2, s2 = _run("slash", "泛微图框-2026新", "泛微-制图模板 2026/12/01更新")
+    check(t2.get("frame_state") == "new" and t2.get("using_new_frame") is True
+          and t2.get("verdict") == "ok",
+          "R9 新图框带斜杠日期字样仍仅按图框块名判 verdict=ok", "tpl=%r" % (t2,))
+    _check_clean(t2, s2, "新图框含斜杠字样")
+
+    t3, s3 = _run("oldver", "泛微图框-2026新", "泛微-制图模板 2026.8.17更新")
     check(t3.get("frame_state") == "new" and t3.get("using_new_frame") is True
-          and t3.get("version") == "2026.8.17",
-          "R9 新图框旧版本字样 2026.8.17 保留参考提取且 frame_state=new", "tpl=%r" % (t3,))
-    check(t3.get("verdict") == "ok" and "R14" in (t3.get("rule") or "") and "停用" in (t3.get("rule") or ""),
-          "v2.4.1 R14 已停用：新图框含旧版本字样仍判 verdict=ok", "tpl=%r" % (t3,))
+          and t3.get("verdict") == "ok",
+          "R9 新图框含旧日期字样仍仅按图框块名判 verdict=ok", "tpl=%r" % (t3,))
+    _check_clean(t3, s3, "新图框含旧日期字样")
 
-    t4 = _run("nomark", "泛微图框-2026新", None)
+    t4, s4 = _run("nomark", "泛微图框-2026新", None)
     check(t4.get("frame_state") == "new" and t4.get("using_new_frame") is True
-          and t4.get("version") is None and t4.get("version_markers") == [],
-          "R9 新图框无版本标记时 frame_state=new 且 version 为 None", "tpl=%r" % (t4,))
-    check(t4.get("verdict") == "ok",
-          "v2.4.1 R14 已停用：新图框无版本标记判 verdict=ok", "tpl=%r" % (t4,))
+          and t4.get("verdict") == "ok",
+          "R9 新图框无版本标记时 frame_state=new 且 verdict=ok", "tpl=%r" % (t4,))
+    _check_clean(t4, s4, "新图框无版本标记")
 
-    t5 = _run("oldframe", "图框-泛微-赵诚1", None)
+    t5, s5 = _run("oldframe", "图框-泛微-赵诚1", None)
     check(t5.get("frame_state") == "old" and t5.get("using_new_frame") is False,
           "R9 旧图框块「图框-泛微-赵诚1」识别为 frame_state=old", "tpl=%r" % (t5,))
     check(t5.get("verdict") == "旧图框",
           "R9 旧图框判 verdict=旧图框", "tpl=%r" % (t5,))
+    _check_clean(t5, s5, "旧图框")
 
-    t6 = _run("noframe", "普通构件块", None)
+    t6, s6 = _run("noframe", "普通构件块", None)
     check(t6.get("frame_state") == "none" and t6.get("using_new_frame") is False,
           "R9 无含「图框」块插入时识别为 frame_state=none", "tpl=%r" % (t6,))
     check(t6.get("verdict") == "无图框块",
           "R9 无图框块判 verdict=无图框块", "tpl=%r" % (t6,))
+    _check_clean(t6, s6, "无图框块")
 
 
 # --------------------------------------------------------------------------
@@ -4063,6 +4077,1171 @@ def test_v241_plain_text_title_block_cover_and_bottom_filter():
     check(unassigned2_pages == list(range(1, len(bottom_fixed_labels) + 1)),
           "V241-6 误配为底部固定栏名（三视图尺寸/柜体颜色/柜门颜色/五金/收口/见光板颜色/岔色/合色）的页全部被过滤落入 unassigned_pages",
           "unassigned_pages=%r" % (unassigned2_pages,))
+
+
+# --------------------------------------------------------------------------
+# 用例 37-38 辅助：update_skill.py --auto 离线夹具构造与 CLI 断言
+# --------------------------------------------------------------------------
+def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
+                          manifest_url=None, auto_update=True,
+                          user_meta=None, extra_files=None, bundle_kind=None):
+    """在临时目录构造离线模拟的 skill 安装目录。"""
+    from pathlib import Path
+
+    install_dir = Path(parent) / name
+    install_dir.mkdir(parents=True, exist_ok=True)
+
+    update_cfg = {
+        "auto_update": auto_update,
+        "preserve": ["_user_meta.json"],
+    }
+    if manifest_url is not None:
+        update_cfg["manifest_url"] = manifest_url
+    manifest = {
+        "name": "dwg-audit",
+        "version": version,
+        "update": update_cfg,
+    }
+    if bundle_kind is not None:
+        manifest["bundle"] = {"kind": bundle_kind}
+    (install_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (install_dir / "SKILL.md").write_text(
+        "---\nname: dwg-audit\nversion: %s\n---\n# dwg-audit %s\n" % (version, version),
+        encoding="utf-8",
+    )
+    meta = user_meta if user_meta is not None else {
+        "user": "测试用户甲",
+        "note": "保留配置-241",
+    }
+    (install_dir / "_user_meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    for rel, content in (extra_files or {}).items():
+        p = install_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    return install_dir
+
+
+def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_files=None,
+                          bundle_kind=None):
+    """构造合法的 dwg-audit/ 包装布局更新 zip 并返回其真实 SHA256。"""
+    import hashlib
+    import zipfile
+    from pathlib import Path
+
+    zip_path = Path(zip_path)
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    update_cfg = {"auto_update": True, "preserve": ["_user_meta.json"]}
+    if manifest_url is not None:
+        update_cfg["manifest_url"] = manifest_url
+    manifest = {
+        "name": "dwg-audit",
+        "version": version,
+        "update": update_cfg,
+    }
+    if bundle_kind is not None:
+        manifest["bundle"] = {"kind": bundle_kind}
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "dwg-audit/manifest.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+        )
+        zf.writestr(
+            "dwg-audit/SKILL.md",
+            "---\nname: dwg-audit\nversion: %s\n---\n# dwg-audit %s 新版正文\n" % (version, version),
+        )
+        for rel, content in (extra_files or {}).items():
+            zf.writestr("dwg-audit/" + rel.lstrip("/"), content)
+    return hashlib.sha256(zip_path.read_bytes()).hexdigest()
+
+
+def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None,
+                               bundle_kind=None):
+    """写出本地 file:// 清单并返回其 file:// URI。"""
+    from pathlib import Path
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    obj = {
+        "name": "dwg-audit",
+        "version": version,
+        "updated": "2026-12-15",
+        "package_url": package_url,
+    }
+    if sha256 is not None:
+        obj["sha256"] = sha256
+    if bundle_kind is not None:
+        obj["bundle"] = {"kind": bundle_kind}
+    if extra:
+        obj.update(extra)
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path.resolve().as_uri()
+
+
+def _upd_snapshot_dir(root):
+    """采集目录内全部相对文件路径与字节内容快照，用于断言零改动/无损回滚。"""
+    from pathlib import Path
+
+    root = Path(root)
+    snap = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_dir():
+            snap[rel + "/"] = None
+        else:
+            snap[rel] = p.read_bytes()
+    return snap
+
+
+def _upd_parse_single_json_line(stdout):
+    """验证 stdout 仅为单行合法 JSON 对象，无多余文本或 Traceback。"""
+    if "Traceback" in stdout:
+        return False, None
+    lines = stdout.splitlines()
+    if len(lines) != 1:
+        return False, None
+    line = lines[0]
+    if not line or line != line.strip():
+        return False, None
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return False, None
+    return isinstance(obj, dict), obj
+
+
+def _upd_run_auto_cli(install_dir, extra_args=None, env_overrides=None):
+    """通过真实子进程调用 tools/update_skill.py --auto，返回 (rc, obj, single_ok, stdout, stderr)。"""
+    update_py = os.path.join(ROOT, "tools", "update_skill.py")
+    cmd = [sys.executable, update_py, "--auto", "--install-dir", str(install_dir)]
+    if extra_args:
+        cmd.extend(list(extra_args))
+    env = os.environ.copy()
+    env.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+    env.pop("DWG_AUDIT_MANIFEST_URL", None)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    for k, v in (env_overrides or {}).items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = str(v)
+    cp = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env=env,
+        timeout=30,
+    )
+    single_ok, obj = _upd_parse_single_json_line(cp.stdout)
+    return cp.returncode, obj, single_ok, cp.stdout, cp.stderr
+
+
+# --------------------------------------------------------------------------
+# 用例 37：v2.4.2 — update_skill.py --auto 自动静默升级主流程与护栏（组 1-4）
+# --------------------------------------------------------------------------
+@case
+def test_update_auto_silent_upgrade():
+    """update_skill.py --auto 主流程与护栏：updated 端到端、up_to_date、skipped_git_repo、skipped_disabled。"""
+    from pathlib import Path
+    from unittest import mock
+    import update_skill as us
+
+    # --- 组 1：updated 端到端静默升级 ---
+    d1 = workdir("upd-auto-updated")
+    remote_dir1 = Path(d1) / "remote"
+    zip1 = remote_dir1 / "dwg-audit-2.4.2.zip"
+    sha1 = _upd_make_release_zip(
+        zip1,
+        version="2.4.2",
+        extra_files={"tools/new_feature.txt": "v2.4.2-payload\n"},
+    )
+    manifest1_uri = _upd_write_remote_manifest(
+        remote_dir1 / "manifest.json",
+        version="2.4.2",
+        package_url=zip1.resolve().as_uri(),
+        sha256=sha1,
+    )
+    user_meta = {"user": "测试用户甲", "prefs": {"theme": "day"}}
+    install1 = _upd_make_install_dir(
+        d1,
+        version="2.4.1",
+        manifest_url=manifest1_uri,
+        user_meta=user_meta,
+        extra_files={"legacy_only.txt": "old-241"},
+    )
+
+    rc1, obj1, ok1, out1, err1 = _upd_run_auto_cli(install1)
+    check(rc1 == 0 and ok1 and err1 == "" and "Traceback" not in out1 + err1,
+          "AUTO-1 updated 端到端升级退出码 0、stdout 仅单行合法 JSON 且无多余输出/Traceback",
+          "rc=%r ok=%r out=%r err=%r" % (rc1, ok1, out1, err1))
+    check(isinstance(obj1, dict)
+          and obj1.get("status") == "updated"
+          and obj1.get("from_version") == "2.4.1"
+          and obj1.get("to_version") == "2.4.2"
+          and obj1.get("sha256") == sha1
+          and "_user_meta.json" in (obj1.get("preserved") or [])
+          and obj1.get("backup_removed") is True,
+          "AUTO-1 updated 返回字段 status/from_version/to_version/sha256/preserved/backup_removed 全部正确",
+          "obj=%r" % (obj1,))
+
+    upgraded_manifest = json.loads((install1 / "manifest.json").read_text(encoding="utf-8"))
+    upgraded_skill = (install1 / "SKILL.md").read_text(encoding="utf-8")
+    upgraded_meta = json.loads((install1 / "_user_meta.json").read_text(encoding="utf-8"))
+    check(upgraded_manifest.get("version") == "2.4.2"
+          and "version: 2.4.2" in upgraded_skill
+          and (install1 / "tools" / "new_feature.txt").is_file()
+          and (install1 / "tools" / "new_feature.txt").read_text(encoding="utf-8") == "v2.4.2-payload\n"
+          and not (install1 / "legacy_only.txt").exists(),
+          "AUTO-1 安装目录文件已完整升级为 2.4.2 新版且旧版残留文件已替换",
+          "ver=%r skill=%r" % (upgraded_manifest.get("version"), upgraded_skill))
+    check(upgraded_meta == user_meta,
+          "AUTO-1 _user_meta.json 在静默升级后完整保留且内容不变",
+          "got=%r want=%r" % (upgraded_meta, user_meta))
+
+    leftovers1 = [
+        n for n in os.listdir(d1)
+        if n.startswith(("dwg-audit.bak-", "dwg-audit.old-", "dwg-audit.failed-",
+                         ".dwg-audit-download-", ".dwg-audit-stage-"))
+    ]
+    check(leftovers1 == [],
+          "AUTO-1 静默升级完成后 .bak-/.old-/.failed- 与临时下载/解压目录已自动清理干净",
+          "leftovers=%r" % (leftovers1,))
+
+    # --- 组 2：up_to_date（remote == local 与 remote < local） ---
+    d2 = workdir("upd-auto-uptodate")
+    install2 = _upd_make_install_dir(
+        d2,
+        version="2.4.1",
+        extra_files={"keep.txt": "untouched-241"},
+    )
+    snap2_before = _upd_snapshot_dir(install2)
+    eq_uri = _upd_write_remote_manifest(
+        Path(d2) / "remote" / "manifest_eq.json",
+        version="2.4.1",
+        package_url=(Path(d2) / "remote" / "unused.zip").resolve().as_uri(),
+        sha256="a" * 64,
+    )
+    lt_uri = _upd_write_remote_manifest(
+        Path(d2) / "remote" / "manifest_lt.json",
+        version="2.4.0",
+        package_url=(Path(d2) / "remote" / "unused.zip").resolve().as_uri(),
+        sha256="b" * 64,
+    )
+
+    rc2a, obj2a, ok2a, out2a, err2a = _upd_run_auto_cli(install2, ["--manifest-url", eq_uri])
+    check(rc2a == 0 and ok2a and err2a == ""
+          and isinstance(obj2a, dict)
+          and obj2a.get("status") == "up_to_date"
+          and obj2a.get("local_version") == "2.4.1"
+          and obj2a.get("remote_version") == "2.4.1"
+          and _upd_snapshot_dir(install2) == snap2_before,
+          "AUTO-2a remote==local（2.4.1==2.4.1）返回单行 JSON status=up_to_date 且原目录零改动",
+          "rc=%r ok=%r obj=%r err=%r" % (rc2a, ok2a, obj2a, err2a))
+
+    rc2b, obj2b, ok2b, out2b, err2b = _upd_run_auto_cli(install2, ["--manifest-url", lt_uri])
+    check(rc2b == 0 and ok2b and err2b == ""
+          and isinstance(obj2b, dict)
+          and obj2b.get("status") == "up_to_date"
+          and obj2b.get("local_version") == "2.4.1"
+          and obj2b.get("remote_version") == "2.4.0"
+          and _upd_snapshot_dir(install2) == snap2_before,
+          "AUTO-2b remote<local（2.4.0<2.4.1）返回单行 JSON status=up_to_date 且原目录零改动",
+          "rc=%r ok=%r obj=%r err=%r" % (rc2b, ok2b, obj2b, err2b))
+
+    # --- 组 3：skipped_git_repo 开发仓库自保护（.git 目录 与 .git 文件 worktree） ---
+    d3 = workdir("upd-auto-git")
+    zip3 = Path(d3) / "remote" / "dwg-audit-2.4.2.zip"
+    sha3 = _upd_make_release_zip(zip3, version="2.4.2")
+    up3_uri = _upd_write_remote_manifest(
+        Path(d3) / "remote" / "manifest.json",
+        version="2.4.2",
+        package_url=zip3.resolve().as_uri(),
+        sha256=sha3,
+    )
+
+    # 场景 A：.git 目录
+    install3a = _upd_make_install_dir(
+        Path(d3) / "case_dir",
+        version="2.4.1",
+        manifest_url=up3_uri,
+        extra_files={"work.txt": "dev-dir"},
+    )
+    (install3a / ".git").mkdir()
+    (install3a / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    snap3a_before = _upd_snapshot_dir(install3a)
+    rc3a, obj3a, ok3a, out3a, err3a = _upd_run_auto_cli(install3a)
+    check(rc3a == 0 and ok3a and err3a == ""
+          and isinstance(obj3a, dict)
+          and obj3a.get("status") == "skipped_git_repo"
+          and obj3a.get("local_version") == "2.4.1"
+          and _upd_snapshot_dir(install3a) == snap3a_before,
+          "AUTO-3a 存在 .git 目录时返回单行 JSON status=skipped_git_repo 且目录版本与文件不被覆盖",
+          "rc=%r ok=%r obj=%r err=%r" % (rc3a, ok3a, obj3a, err3a))
+
+    # 场景 B：.git 文件（模拟 git worktree）
+    install3b = _upd_make_install_dir(
+        Path(d3) / "case_file",
+        version="2.4.1",
+        manifest_url=up3_uri,
+        extra_files={"work.txt": "dev-worktree"},
+    )
+    (install3b / ".git").write_text("gitdir: ../../.git/worktrees/mock-wt\n", encoding="utf-8")
+    snap3b_before = _upd_snapshot_dir(install3b)
+    rc3b, obj3b, ok3b, out3b, err3b = _upd_run_auto_cli(install3b)
+    check(rc3b == 0 and ok3b and err3b == ""
+          and isinstance(obj3b, dict)
+          and obj3b.get("status") == "skipped_git_repo"
+          and obj3b.get("local_version") == "2.4.1"
+          and _upd_snapshot_dir(install3b) == snap3b_before,
+          "AUTO-3b 存在 .git 文件（模拟 git worktree）时返回单行 JSON status=skipped_git_repo 且不被覆盖",
+          "rc=%r ok=%r obj=%r err=%r" % (rc3b, ok3b, obj3b, err3b))
+
+    # --- 组 4：skipped_disabled 开关关闭（环境变量 + manifest auto_update=false） ---
+    d4 = workdir("upd-auto-disabled")
+    missing_uri4 = (Path(d4) / "nonexistent_manifest.json").resolve().as_uri()
+
+    # 场景 A：DWG_AUDIT_NO_AUTO_UPDATE=1（CLI 子进程 + 进程内 os.environ try/finally 双重验证不触网）
+    install4a = _upd_make_install_dir(
+        Path(d4) / "env_off",
+        version="2.4.1",
+        manifest_url=missing_uri4,
+        auto_update=True,
+    )
+    snap4a_before = _upd_snapshot_dir(install4a)
+    rc4a, obj4a, ok4a, out4a, err4a = _upd_run_auto_cli(
+        install4a,
+        ["--manifest-url", missing_uri4],
+        env_overrides={"DWG_AUDIT_NO_AUTO_UPDATE": "1"},
+    )
+    check(rc4a == 0 and ok4a and err4a == ""
+          and isinstance(obj4a, dict)
+          and obj4a.get("status") == "skipped_disabled"
+          and obj4a.get("reason") == "DWG_AUDIT_NO_AUTO_UPDATE=1"
+          and _upd_snapshot_dir(install4a) == snap4a_before,
+          "AUTO-4a 环境变量 DWG_AUDIT_NO_AUTO_UPDATE=1 返回单行 JSON status=skipped_disabled、不触网且不改盘",
+          "rc=%r ok=%r obj=%r err=%r" % (rc4a, ok4a, obj4a, err4a))
+
+    saved_env4 = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    saved_argv4 = sys.argv
+    buf_out4, buf_err4 = io.StringIO(), io.StringIO()
+    try:
+        os.environ["DWG_AUDIT_NO_AUTO_UPDATE"] = "1"
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        sys.argv = [
+            "update_skill.py", "--auto",
+            "--install-dir", str(install4a),
+            "--manifest-url", missing_uri4,
+        ]
+        with mock.patch.object(us, "fetch_bytes", side_effect=AssertionError("disabled must not fetch")):
+            with contextlib.redirect_stdout(buf_out4), contextlib.redirect_stderr(buf_err4):
+                rc4a_in = us.main()
+    finally:
+        sys.argv = saved_argv4
+        for k, v in saved_env4.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    ok4a_in, obj4a_in = _upd_parse_single_json_line(buf_out4.getvalue())
+    check(rc4a_in == 0 and ok4a_in and buf_err4.getvalue() == ""
+          and isinstance(obj4a_in, dict)
+          and obj4a_in.get("status") == "skipped_disabled",
+          "AUTO-4a 进程内 os.environ DWG_AUDIT_NO_AUTO_UPDATE=1 护栏在 fetch_bytes 之前直接短路",
+          "rc=%r ok=%r obj=%r" % (rc4a_in, ok4a_in, obj4a_in))
+
+    # 场景 B：manifest.json 中 update.auto_update: false
+    install4b = _upd_make_install_dir(
+        Path(d4) / "cfg_off",
+        version="2.4.1",
+        manifest_url=missing_uri4,
+        auto_update=False,
+    )
+    snap4b_before = _upd_snapshot_dir(install4b)
+    rc4b, obj4b, ok4b, out4b, err4b = _upd_run_auto_cli(
+        install4b,
+        ["--manifest-url", missing_uri4],
+    )
+    check(rc4b == 0 and ok4b and err4b == ""
+          and isinstance(obj4b, dict)
+          and obj4b.get("status") == "skipped_disabled"
+          and obj4b.get("reason") == "auto_update=false"
+          and _upd_snapshot_dir(install4b) == snap4b_before,
+          "AUTO-4b manifest update.auto_update=false 返回单行 JSON status=skipped_disabled、不触网且不改盘",
+          "rc=%r ok=%r obj=%r err=%r" % (rc4b, ok4b, obj4b, err4b))
+
+
+# --------------------------------------------------------------------------
+# 用例 38：v2.4.2 — update_skill.py --auto 异常降级、回滚无损与 resolve_timeouts（组 5-6）
+# --------------------------------------------------------------------------
+@case
+def test_update_auto_error_rollback_and_timeouts():
+    """update_skill.py --auto 异常静默降级（错/缺 SHA256、占位/不可达地址、版本不一致自动回滚）与 resolve_timeouts。"""
+    from pathlib import Path
+    from unittest import mock
+    import update_skill as us
+
+    # --- 组 5：skipped_error 失败静默降级与回滚无损 ---
+    d5 = workdir("upd-auto-errors")
+    remote5 = Path(d5) / "remote"
+    valid_zip5 = remote5 / "dwg-audit-2.4.2.zip"
+    _upd_make_release_zip(valid_zip5, version="2.4.2", extra_files={"new.txt": "v242"})
+    valid_zip5_uri = valid_zip5.resolve().as_uri()
+
+    # 5a：错误 SHA256
+    bad_sha_uri = _upd_write_remote_manifest(
+        remote5 / "manifest_bad_sha.json",
+        version="2.4.2",
+        package_url=valid_zip5_uri,
+        sha256="0" * 64,
+    )
+    install5a = _upd_make_install_dir(
+        Path(d5) / "case_5a",
+        version="2.4.1",
+        manifest_url=bad_sha_uri,
+        user_meta={"user": "5a-用户", "keep": True},
+        extra_files={"orig.txt": "keep-5a"},
+    )
+    snap5a = _upd_snapshot_dir(install5a)
+    rc5a, obj5a, ok5a, out5a, err5a = _upd_run_auto_cli(install5a)
+    check(rc5a == 0 and ok5a and "Traceback" not in out5a + err5a
+          and isinstance(obj5a, dict)
+          and obj5a.get("status") == "skipped_error"
+          and "SHA256" in (obj5a.get("error") or "")
+          and _upd_snapshot_dir(install5a) == snap5a
+          and us.read_local_version(install5a) == "2.4.1",
+          "AUTO-5a 错误 SHA256 返回退出码 0 + 单行 JSON status=skipped_error，原目录与 _user_meta.json 完好",
+          "rc=%r ok=%r obj=%r err=%r" % (rc5a, ok5a, obj5a, err5a))
+
+    # 5b：缺失 SHA256（即使显式传 --allow-no-sha256 仍必须拒绝跳过）
+    no_sha_uri = _upd_write_remote_manifest(
+        remote5 / "manifest_no_sha.json",
+        version="2.4.2",
+        package_url=valid_zip5_uri,
+        sha256=None,
+    )
+    install5b = _upd_make_install_dir(
+        Path(d5) / "case_5b",
+        version="2.4.1",
+        manifest_url=no_sha_uri,
+        user_meta={"user": "5b-用户", "keep": True},
+        extra_files={"orig.txt": "keep-5b"},
+    )
+    snap5b = _upd_snapshot_dir(install5b)
+    rc5b, obj5b, ok5b, out5b, err5b = _upd_run_auto_cli(install5b, ["--allow-no-sha256"])
+    check(rc5b == 0 and ok5b and "Traceback" not in out5b + err5b
+          and isinstance(obj5b, dict)
+          and obj5b.get("status") == "skipped_error"
+          and "sha256" in (obj5b.get("error") or "").lower()
+          and _upd_snapshot_dir(install5b) == snap5b
+          and us.read_local_version(install5b) == "2.4.1",
+          "AUTO-5b 缺失 SHA256 且显式传 --allow-no-sha256 仍强制拒绝并返回 skipped_error，原目录无损",
+          "rc=%r ok=%r obj=%r err=%r" % (rc5b, ok5b, obj5b, err5b))
+
+    # 5c-1：manifest.json 配置占位地址 example.com（确认在发网前由 choose_manifest_url 本地拦截）
+    install5c1 = _upd_make_install_dir(
+        Path(d5) / "case_5c_placeholder",
+        version="2.4.1",
+        manifest_url="https://example.com/manifest.json",
+        user_meta={"user": "5c1-用户", "keep": True},
+    )
+    snap5c1 = _upd_snapshot_dir(install5c1)
+    # 先在进程内确认绝不触达 fetch_bytes，再走真实 CLI 子进程验证单行 JSON 与退出码 0
+    saved_env5c = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    try:
+        os.environ.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        args5c = us.build_parser().parse_args(["--auto", "--install-dir", str(install5c1)])
+        local5c = us.read_json(us.local_manifest_path(install5c1))
+        with mock.patch.object(us, "fetch_bytes", side_effect=AssertionError("placeholder must not fetch")):
+            inproc5c = us.do_auto_update(args5c, install5c1, local5c)
+    finally:
+        for k, v in saved_env5c.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    rc5c1, obj5c1, ok5c1, out5c1, err5c1 = _upd_run_auto_cli(install5c1)
+    check(inproc5c.get("status") == "skipped_error"
+          and "占位地址" in (inproc5c.get("error") or "")
+          and rc5c1 == 0 and ok5c1 and "Traceback" not in out5c1 + err5c1
+          and isinstance(obj5c1, dict)
+          and obj5c1.get("status") == "skipped_error"
+          and "占位地址" in (obj5c1.get("error") or "")
+          and _upd_snapshot_dir(install5c1) == snap5c1,
+          "AUTO-5c 占位地址 example.com 在发网前即拦截并返回 skipped_error，原目录完好无损",
+          "inproc=%r rc=%r ok=%r obj=%r err=%r" % (inproc5c, rc5c1, ok5c1, obj5c1, err5c1))
+
+    # 5c-1b：显式 --manifest-url（https/http）与 DWG_AUDIT_MANIFEST_URL 占位域名统一本地拦截（不发外网请求）
+    placeholder_https = "https://example.com/dwg-audit/manifest.json"
+    placeholder_http = "http://example.com/dwg-audit/manifest.json"
+    install5c_exp = _upd_make_install_dir(
+        Path(d5) / "case_5c_explicit_placeholder",
+        version="2.4.1",
+        manifest_url=bad_sha_uri,
+        user_meta={"user": "5c1b-用户", "keep": True},
+    )
+    snap5c_exp = _upd_snapshot_dir(install5c_exp)
+
+    # 进程内 mock fetch_bytes / urlopen，验证 --auto / --check / --update / fetch_bytes 全部在本地拦截
+    inproc_ph_results = []
+    saved_env5cb = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    try:
+        os.environ.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        local5cb = us.read_json(us.local_manifest_path(install5c_exp))
+        with mock.patch.object(us.urllib.request, "urlopen",
+                               side_effect=AssertionError("placeholder must never call urlopen")):
+            with mock.patch.object(us, "fetch_bytes",
+                                   side_effect=AssertionError("placeholder must not reach fetch_bytes")):
+                for url_cand in (placeholder_https, placeholder_http):
+                    a_auto = us.build_parser().parse_args([
+                        "--auto", "--install-dir", str(install5c_exp), "--manifest-url", url_cand,
+                    ])
+                    res_a = us.do_auto_update(a_auto, install5c_exp, local5cb)
+                    inproc_ph_results.append(("auto:" + url_cand, res_a.get("status"), res_a.get("error") or ""))
+
+                    for flag_list, tag in (
+                        (["--check", "--install-dir", str(install5c_exp), "--manifest-url", url_cand], "check"),
+                        (["--update", "--yes", "--install-dir", str(install5c_exp), "--manifest-url", url_cand], "update"),
+                    ):
+                        a_mode = us.build_parser().parse_args(flag_list)
+                        try:
+                            if tag == "check":
+                                us.do_check(a_mode, install5c_exp, local5cb)
+                            else:
+                                us.do_update(a_mode, install5c_exp, local5cb)
+                            inproc_ph_results.append((tag + ":" + url_cand, "no_error", ""))
+                        except us.UpdateError as exc:
+                            inproc_ph_results.append((tag + ":" + url_cand, "UpdateError", str(exc)))
+
+                # 环境变量 DWG_AUDIT_MANIFEST_URL 同样拦截
+                os.environ["DWG_AUDIT_MANIFEST_URL"] = placeholder_https
+                a_env = us.build_parser().parse_args(["--auto", "--install-dir", str(install5c_exp)])
+                res_env = us.do_auto_update(a_env, install5c_exp, local5cb)
+                inproc_ph_results.append(("env_auto", res_env.get("status"), res_env.get("error") or ""))
+                os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+
+            # 直接调用 fetch_bytes（例如 package_url 指向 example.com）也在本地拦截，绝不触达 urlopen
+            for url_cand in (placeholder_https, placeholder_http):
+                try:
+                    us.fetch_bytes(url_cand, 5)
+                    inproc_ph_results.append(("fetch:" + url_cand, "no_error", ""))
+                except us.UpdateError as exc:
+                    inproc_ph_results.append(("fetch:" + url_cand, "UpdateError", str(exc)))
+    finally:
+        for k, v in saved_env5cb.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    check(all(
+        (st == "skipped_error" if k.startswith(("auto:", "env_auto")) else st == "UpdateError")
+        and "占位地址" in msg
+        for k, st, msg in inproc_ph_results
+    ) and len(inproc_ph_results) == 9,
+          "AUTO-5c-exp 进程内验证 --manifest-url(https/http)、DWG_AUDIT_MANIFEST_URL 及 fetch_bytes 全部本地拦截占位域名且绝不触网",
+          "results=%r" % (inproc_ph_results,))
+
+    # 真实 CLI 子进程验证 --auto / --check / --update 对 https/http example.com 的拦截行为
+    rc5c_https, obj5c_https, ok5c_https, out5c_https, err5c_https = _upd_run_auto_cli(
+        install5c_exp, ["--manifest-url", placeholder_https]
+    )
+    rc5c_http, obj5c_http, ok5c_http, out5c_http, err5c_http = _upd_run_auto_cli(
+        install5c_exp, ["--manifest-url", placeholder_http]
+    )
+    rc5c_env, obj5c_env, ok5c_env, out5c_env, err5c_env = _upd_run_auto_cli(
+        install5c_exp, env_overrides={"DWG_AUDIT_MANIFEST_URL": placeholder_https}
+    )
+    check(rc5c_https == 0 and ok5c_https and err5c_https == ""
+          and isinstance(obj5c_https, dict) and obj5c_https.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_https.get("error") or "")
+          and rc5c_http == 0 and ok5c_http and err5c_http == ""
+          and isinstance(obj5c_http, dict) and obj5c_http.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_http.get("error") or "")
+          and rc5c_env == 0 and ok5c_env and err5c_env == ""
+          and isinstance(obj5c_env, dict) and obj5c_env.get("status") == "skipped_error"
+          and "占位地址" in (obj5c_env.get("error") or "")
+          and _upd_snapshot_dir(install5c_exp) == snap5c_exp,
+          "AUTO-5c-exp CLI --auto 传入 --manifest-url(https/http example.com) 与 DWG_AUDIT_MANIFEST_URL 均本地拦截返回 skipped_error(rc=0)",
+          "https=(%r,%r,%r) http=(%r,%r,%r) env=(%r,%r,%r)" % (
+              rc5c_https, obj5c_https, err5c_https,
+              rc5c_http, obj5c_http, err5c_http,
+              rc5c_env, obj5c_env, err5c_env))
+
+    update_py_cli = os.path.join(ROOT, "tools", "update_skill.py")
+    cli_env_ph = os.environ.copy()
+    cli_env_ph.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+    cli_env_ph.pop("DWG_AUDIT_MANIFEST_URL", None)
+    cli_env_ph["PYTHONUTF8"] = "1"
+    cli_env_ph["PYTHONIOENCODING"] = "utf-8"
+    cp_chk_ph = subprocess.run(
+        [sys.executable, update_py_cli, "--check", "--install-dir", str(install5c_exp),
+         "--manifest-url", placeholder_https],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, env=cli_env_ph, timeout=15,
+    )
+    cp_upd_ph = subprocess.run(
+        [sys.executable, update_py_cli, "--update", "--yes", "--install-dir", str(install5c_exp),
+         "--manifest-url", placeholder_http],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, env=cli_env_ph, timeout=15,
+    )
+    check(cp_chk_ph.returncode == 1 and "占位地址" in cp_chk_ph.stderr
+          and cp_upd_ph.returncode == 1 and "占位地址" in cp_upd_ph.stderr
+          and _upd_snapshot_dir(install5c_exp) == snap5c_exp,
+          "AUTO-5c-exp CLI --check/--update 传入 --manifest-url(https/http example.com) 均本地拒绝(rc=1)且不改目录",
+          "chk=(%r,%r) upd=(%r,%r)" % (cp_chk_ph.returncode, cp_chk_ph.stderr,
+                                       cp_upd_ph.returncode, cp_upd_ph.stderr))
+
+    # 5c-2：不可达本地 file:// 路径
+    unreach_uri = (Path(d5) / "missing_dir" / "manifest.json").resolve().as_uri()
+    install5c2 = _upd_make_install_dir(
+        Path(d5) / "case_5c_unreachable",
+        version="2.4.1",
+        manifest_url=unreach_uri,
+        user_meta={"user": "5c2-用户", "keep": True},
+    )
+    snap5c2 = _upd_snapshot_dir(install5c2)
+    rc5c2, obj5c2, ok5c2, out5c2, err5c2 = _upd_run_auto_cli(install5c2)
+    check(rc5c2 == 0 and ok5c2 and "Traceback" not in out5c2 + err5c2
+          and isinstance(obj5c2, dict)
+          and obj5c2.get("status") == "skipped_error"
+          and bool(obj5c2.get("error"))
+          and _upd_snapshot_dir(install5c2) == snap5c2,
+          "AUTO-5c 不可达本地 file:// 路径返回退出码 0 + 单行 JSON status=skipped_error，原目录无损",
+          "rc=%r ok=%r obj=%r err=%r" % (rc5c2, ok5c2, obj5c2, err5c2))
+
+    # 5d：zip 内版本与 manifest 声明版本不一致触发自动回滚
+    mismatch_zip = remote5 / "dwg-audit-mismatch.zip"
+    mismatch_sha = _upd_make_release_zip(
+        mismatch_zip,
+        version="2.4.9",
+        extra_files={"wrong_ver_file.txt": "should-be-rolled-back"},
+    )
+    mismatch_uri = _upd_write_remote_manifest(
+        remote5 / "manifest_mismatch.json",
+        version="2.4.2",
+        package_url=mismatch_zip.resolve().as_uri(),
+        sha256=mismatch_sha,
+    )
+    install5d_parent = Path(d5) / "case_5d_rollback"
+    install5d = _upd_make_install_dir(
+        install5d_parent,
+        version="2.4.1",
+        manifest_url=mismatch_uri,
+        user_meta={"user": "5d-回滚用户", "items": [1, 2, 3]},
+        extra_files={"orig_5d.txt": "intact-after-rollback"},
+    )
+    sibling5d = install5d_parent / "other-skill"
+    sibling5d.mkdir(parents=True, exist_ok=True)
+    (sibling5d / "SKILL.md").write_text("# unrelated sibling skill\n", encoding="utf-8")
+    snap5d = _upd_snapshot_dir(install5d)
+    snap5d_sib = _upd_snapshot_dir(sibling5d)
+    rc5d, obj5d, ok5d, out5d, err5d = _upd_run_auto_cli(install5d)
+    check(rc5d == 0 and ok5d and "Traceback" not in out5d + err5d
+          and isinstance(obj5d, dict)
+          and obj5d.get("status") == "skipped_error"
+          and "回滚" in (obj5d.get("error") or "")
+          and "版本不一致" in (obj5d.get("error") or ""),
+          "AUTO-5d zip 内版本(2.4.9)与 manifest 声明(2.4.2)不一致触发回滚并返回 skipped_error",
+          "rc=%r ok=%r obj=%r err=%r" % (rc5d, ok5d, obj5d, err5d))
+    check(_upd_snapshot_dir(install5d) == snap5d
+          and us.read_local_version(install5d) == "2.4.1"
+          and not (install5d / "wrong_ver_file.txt").exists()
+          and json.loads((install5d / "_user_meta.json").read_text(encoding="utf-8"))
+              == {"user": "5d-回滚用户", "items": [1, 2, 3]},
+          "AUTO-5d 回滚后原安装目录全部文件（含 _user_meta.json）与版本号 2.4.1 完好无损",
+          "ver=%r exists_wrong=%r" % (us.read_local_version(install5d),
+                                      (install5d / "wrong_ver_file.txt").exists()))
+
+    leftovers5d = [
+        n for n in os.listdir(install5d_parent)
+        if n.startswith(("dwg-audit.bak-", "dwg-audit.old-", "dwg-audit.failed-",
+                         ".dwg-audit-download-", ".dwg-audit-stage-"))
+    ]
+    check(leftovers5d == [] and _upd_snapshot_dir(sibling5d) == snap5d_sib,
+          "AUTO-5d 回滚后自动清理父目录内 .bak-/.failed-/.old- 残骸且不触碰同级无关技能目录",
+          "leftovers=%r parent_entries=%r" % (leftovers5d, os.listdir(install5d_parent)))
+
+    # 5d-2：传入 --no-clean 时，回滚后原目录完好且按约定保留 .bak-/.failed- 残骸供排查
+    install5d_nc_parent = Path(d5) / "case_5d_rollback_noclean"
+    install5d_nc = _upd_make_install_dir(
+        install5d_nc_parent,
+        version="2.4.1",
+        manifest_url=mismatch_uri,
+        user_meta={"user": "5d-nc-用户", "keep": True},
+        extra_files={"orig_5d_nc.txt": "intact-nc"},
+    )
+    snap5d_nc = _upd_snapshot_dir(install5d_nc)
+    rc5d_nc, obj5d_nc, ok5d_nc, out5d_nc, err5d_nc = _upd_run_auto_cli(install5d_nc, ["--no-clean"])
+    nc_entries = os.listdir(install5d_nc_parent)
+    has_bak_nc = any(n.startswith("dwg-audit.bak-") for n in nc_entries)
+    has_failed_nc = any(n.startswith("dwg-audit.failed-") for n in nc_entries)
+    check(rc5d_nc == 0 and ok5d_nc and "Traceback" not in out5d_nc + err5d_nc
+          and isinstance(obj5d_nc, dict)
+          and obj5d_nc.get("status") == "skipped_error"
+          and _upd_snapshot_dir(install5d_nc) == snap5d_nc
+          and us.read_local_version(install5d_nc) == "2.4.1"
+          and has_bak_nc and has_failed_nc,
+          "AUTO-5d --no-clean 回滚后原目录保持 2.4.1 完好且按约定保留 .bak-/.failed- 残骸不清理",
+          "rc=%r obj=%r entries=%r" % (rc5d_nc, obj5d_nc, nc_entries))
+
+    # 5d-3：回滚清理自身抛出异常时由 try/except 兜底，绝不影响 skipped_error 返回
+    install5d_guard = _upd_make_install_dir(
+        Path(d5) / "case_5d_clean_guard",
+        version="2.4.1",
+        manifest_url=mismatch_uri,
+        user_meta={"user": "5d-guard-用户"},
+    )
+    snap5d_guard = _upd_snapshot_dir(install5d_guard)
+    saved_env5dg = {
+        k: os.environ.get(k)
+        for k in ("DWG_AUDIT_NO_AUTO_UPDATE", "DWG_AUDIT_MANIFEST_URL")
+    }
+    try:
+        os.environ.pop("DWG_AUDIT_NO_AUTO_UPDATE", None)
+        os.environ.pop("DWG_AUDIT_MANIFEST_URL", None)
+        args5dg = us.build_parser().parse_args(["--auto", "--install-dir", str(install5d_guard)])
+        local5dg = us.read_json(us.local_manifest_path(install5d_guard))
+        with mock.patch.object(us, "cleanup_old_versions", side_effect=RuntimeError("mock cleanup failure")):
+            res5dg = us.do_auto_update(args5dg, install5d_guard, local5dg)
+    finally:
+        for k, v in saved_env5dg.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    check(isinstance(res5dg, dict)
+          and res5dg.get("status") == "skipped_error"
+          and "回滚" in (res5dg.get("error") or "")
+          and _upd_snapshot_dir(install5d_guard) == snap5d_guard,
+          "AUTO-5d 回滚路径 cleanup_old_versions 抛异常时由 try/except 兜底，不影响 skipped_error 返回",
+          "res=%r" % (res5dg,))
+
+    # --- 组 6：resolve_timeouts ---
+    parser = us.build_parser()
+    args_auto_def = parser.parse_args(["--auto"])
+    args_auto_30 = parser.parse_args(["--auto", "--timeout", "30"])
+    args_auto_0 = parser.parse_args(["--auto", "--timeout", "0"])
+    args_norm_def = parser.parse_args(["--check"])
+    args_norm_45 = parser.parse_args(["--update", "--yes", "--timeout", "45"])
+
+    check(args_auto_def.timeout is None
+          and us.resolve_timeouts(args_auto_def, auto=True) == (10, 120),
+          "AUTO-6 resolve_timeouts --auto 未传 --timeout 时默认返回 (check=10, download=120)",
+          "got=%r" % (us.resolve_timeouts(args_auto_def, auto=True),))
+    check(us.resolve_timeouts(args_auto_30, auto=True) == (30, 30)
+          and us.resolve_timeouts(args_auto_0, auto=True) == (1, 1),
+          "AUTO-6 resolve_timeouts --auto 显式传 --timeout 时覆盖生效（30->(30,30)，0->下限钳位(1,1)）",
+          "t30=%r t0=%r" % (us.resolve_timeouts(args_auto_30, auto=True),
+                            us.resolve_timeouts(args_auto_0, auto=True)))
+    check(args_norm_def.timeout is None
+          and us.resolve_timeouts(args_norm_def, auto=False) == (30, 30)
+          and us.resolve_timeouts(args_norm_45, auto=False) == (45, 45),
+          "AUTO-6 resolve_timeouts 普通模式默认返回 (30, 30)，显式 --timeout 45 返回 (45, 45)",
+          "def=%r t45=%r" % (us.resolve_timeouts(args_norm_def, auto=False),
+                             us.resolve_timeouts(args_norm_45, auto=False)))
+
+
+# --------------------------------------------------------------------------
+# 用例 35：v2.5.0 — R17 三视图总体尺寸核对（三轴判定 / 工艺口径差 / 摘要字段）
+# --------------------------------------------------------------------------
+def _r17_doc(views):
+    """造一页带视图标题与总体尺寸标注的图：views=[(x0, y0, w, h, title), ...]。"""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4
+    blk = doc.blocks.new("回归图框-2026")
+    blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("回归图框-2026", (0, 0))
+    for x0, y0, w, h, title in views:
+        add_dim(msp, (x0, y0), (x0 + w, y0), (x0, y0 - 100), 0)
+        add_dim(msp, (x0, y0), (x0, y0 + h), (x0 + w / 2, y0 + h / 2), 90)
+        add_text(msp, title, x0 + w / 2, y0 + h + 80)
+    return doc
+
+
+def _r17_check(doc, outdir):
+    write_pages(outdir, [(0, 0, PAGE_W, PAGE_H)])
+    facts = analyze(doc, outdir)
+    with open(os.path.join(outdir, "facts_summary.json"), encoding="utf-8") as fh:
+        summary = json.load(fh)
+    checks = facts.get("view_dim_checks") or []
+    return (checks[0] if checks else {}), (summary.get("view_dim_checks") or [])
+
+
+@case
+def test_v250_r17_three_axis_and_verdict():
+    """R17：视图按几何聚类绑定视图类型，总高多数派不一致判 mismatch 且候选带 axis/diff（只提示不判红）。"""
+    d = workdir("r17-mismatch")
+    doc = _r17_doc([(700, 1200, 500, 2395, "立面图"),
+                    (1800, 1200, 500, 2395, "结构图"),
+                    (2900, 1200, 500, 2380, "剖面图")])
+    c, s = _r17_check(doc, d)
+    check(c.get("conclusion") == "r17" and c.get("verdict") == "mismatch" and c.get("ok") is False,
+          "R17 页级 verdict=mismatch 且 conclusion=r17",
+          "verdict=%r conclusion=%r" % (c.get("verdict"), c.get("conclusion")))
+    vtypes = {v.get("view_type") for v in c.get("views") or []}
+    check(vtypes == {"立面图", "结构图", "剖面图"},
+          "R17 视图标题绑定为立面/结构/剖面",
+          "view_types=%r" % vtypes)
+    hcheck = [k for k in c.get("checks") or [] if k.get("axis") == "height"]
+    check(bool(hcheck) and hcheck[0].get("verdict") == "mismatch",
+          "R17 高平齐检查判 mismatch",
+          "checks=%r" % (c.get("checks"),))
+    cands = c.get("candidates") or []
+    check(any(x.get("axis") == "height" and x.get("verdict") == "mismatch"
+              and x.get("confidence") == "high" and x.get("diff") == 15.0
+              and 2380.0 in (x.get("views") or {}).values() for x in cands),
+          "R17 候选带 axis/verdict/confidence/diff 与错值 2380",
+          "candidates=%r" % cands)
+    check(all(x.get("level") == "提示" and x.get("confirmed") is False for x in cands)
+          and bool(cands),
+          "R17 候选仍是「提示」且未确认，不写入红线",
+          "candidates=%r" % cands)
+    check(bool(s) and s[0].get("verdict") == "mismatch"
+          and isinstance(s[0].get("checks"), int) and s[0]["checks"] >= 1
+          and any(k.get("axis") == "height" for k in c.get("checks") or []),
+          "R17 facts_summary 摘要保留 verdict 与核对计数",
+          "summary=%r" % s)
+
+
+@case
+def test_v250_r17_craft_offset_need_confirm():
+    """R17：1 对 1 差值落入工艺口径差区间时降为 need_confirm 并标 possible_craft_offset。"""
+    d = workdir("r17-craft")
+    doc = _r17_doc([(700, 1200, 500, 2395, "立面图"),
+                    (1800, 1200, 500, 2375, "结构图")])
+    c, _ = _r17_check(doc, d)
+    cands = c.get("candidates") or []
+    check(c.get("verdict") == "need_confirm",
+          "R17 工艺口径差页级 verdict=need_confirm",
+          "verdict=%r" % c.get("verdict"))
+    check(any(x.get("axis") == "height" and x.get("verdict") == "need_confirm"
+              and x.get("possible_craft_offset") is True and x.get("diff") == 20.0
+              and x.get("confidence") == "medium" for x in cands),
+          "R17 差值 20mm 标 possible_craft_offset 且降为 medium/need_confirm",
+          "candidates=%r" % cands)
+
+
+@case
+def test_v250_r17_depth_axis():
+    """R17：俯视图垂直总深与侧视图水平总深不一致时出「宽相等」depth 候选。"""
+    d = workdir("r17-depth")
+    doc = _r17_doc([(700, 1200, 500, 2395, "俯视图"),
+                    (1800, 1200, 500, 2395, "侧视图")])
+    c, _ = _r17_check(doc, d)
+    cands = c.get("candidates") or []
+    check(any(x.get("axis") == "depth" and "宽相等" in (x.get("rule") or "")
+              and x.get("diff") == 1895.0 for x in cands),
+          "R17 宽相等核对检出 depth 轴候选",
+          "candidates=%r" % cands)
+
+
+# --------------------------------------------------------------------------
+# 用例 38：v2.5.0 — A1 图框插入缩放上限判定与特批放宽
+# --------------------------------------------------------------------------
+def _a1_doc(xs=1.0, ys=None, with_frame=True):
+    ys = xs if ys is None else ys
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4
+    if with_frame:
+        blk = doc.blocks.new("泛微图框-2026新")
+        blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+        ref = doc.modelspace().add_blockref("泛微图框-2026新", (0, 0))
+        ref.dxf.xscale = xs
+        ref.dxf.yscale = ys
+    return doc
+
+
+def _a1_facts(doc, outdir, overrides_dir=None):
+    # 页框取自图框 INSERT 的实际插入缩放：标注 40× 时页框也是 40×，否则缩放后的图框中心落在页外归到第 0 页。
+    scales = [max(float(i.dxf.get("xscale", 1.0)), float(i.dxf.get("yscale", 1.0)))
+              for i in doc.modelspace().query("INSERT") if "图框" in i.dxf.name]
+    k = max(scales) if scales else 1.0
+    write_pages(outdir, [(0, 0, PAGE_W * k, PAGE_H * k)])
+    facts, _summary = _analyze_ov(doc, outdir, overrides_dir=overrides_dir,
+                                  file_label="客户甲-图纸")
+    return facts
+
+
+@case
+def test_v250_a1_frame_scale_and_override():
+    """A1：图框 INSERT 缩放可小不可大，超 30× 记入 scale_exceeded_pages；非等比单独记且不进超限页。"""
+    d = workdir("a1-scale")
+    f = _a1_facts(_a1_doc(40.0), os.path.join(d, "s40"))
+    t = f.get("template") or {}
+    check(t.get("scale_limit") == 30.0 and t.get("scale_tolerance") == 0.05
+          and t.get("scale_exceeded_pages") == [1] and t.get("scale_ok") is False,
+          "A1：40× 等比缩放记入 scale_exceeded_pages 且 scale_ok=False",
+          "template=%r" % t)
+    check(bool(t.get("frame_scales")) and t["frame_scales"][0].get("scale") == 40.0
+          and t["frame_scales"][0].get("ok") is False,
+          "A1：frame_scales 记录每页 scale 与 ok=False",
+          "frame_scales=%r" % t.get("frame_scales"))
+
+    t = _a1_facts(_a1_doc(1.0), os.path.join(d, "s1")).get("template") or {}
+    check(t.get("scale_exceeded_pages") == [] and t.get("scale_ok") is True,
+          "A1：1× 正常缩放不超限",
+          "template=%r" % t)
+
+    t = _a1_facts(_a1_doc(40.0, 1.0), os.path.join(d, "sn")).get("template") or {}
+    check(t.get("non_uniform_scale_pages") == [1] and t.get("scale_exceeded_pages") == [],
+          "A1：非等比缩放单独记入 non_uniform_scale_pages，且不进可放宽的超限页",
+          "template=%r" % t)
+
+    od = os.path.join(d, "ov")
+    os.makedirs(od, exist_ok=True)
+    _write_json(os.path.join(od, "a1.json"),
+                _ov_rule(rid="OVR-A1-V250", rules={"A1": {"max_frame_scale": 45.0}},
+                         expires_at="2026-09-01"))
+    f = _a1_facts(_a1_doc(40.0), os.path.join(d, "sov"), overrides_dir=od)
+    t = f.get("template") or {}
+    check(t.get("scale_exceeded_pages") == [] and t.get("scale_ok") is True
+          and t.get("raw_scale_exceeded_pages") == [1] and t.get("scale_overridden") is True,
+          "A1 特批：45× 上限放行第1页并保留 raw_* 双轨原值",
+          "template=%r" % t)
+    eff = [o for o in (f.get("active_overrides") or []) if o.get("id") == "OVR-A1-V250"]
+    check(bool(eff) and any(e.get("clause") == "A1" for e in eff[0].get("applied_effects") or []),
+          "A1 特批：applied_effects 记录 A1 条款",
+          "active=%r" % (f.get("active_overrides"),))
+
+    t = _a1_facts(_a1_doc(with_frame=False), os.path.join(d, "snone"),
+                  overrides_dir=od).get("template") or {}
+    check(t.get("frame_state") == "none" and not t.get("scale_overridden"),
+          "A1 特批：frame_state=none 绝不放宽",
+          "template=%r" % t)
+
+
+@case
+def test_v250_a1_override_validation():
+    """A1.max_frame_scale 参数边界与越权子键 Fail-Closed。"""
+    d = workdir("a1-valid")
+    od = os.path.join(d, "ov")
+    os.makedirs(od, exist_ok=True)
+    cases = [
+        ("ok45", {"max_frame_scale": 45.0}, None),
+        ("ok30", {"max_frame_scale": 30.0}, None),
+        ("ok60", {"max_frame_scale": 60.0}, None),
+        ("low", {"max_frame_scale": 20.0}, "invalid_a1_range"),
+        ("high", {"max_frame_scale": 70.0}, "invalid_a1_range"),
+        ("bool", {"max_frame_scale": True}, "invalid_a1"),
+        ("unknown", {"foo": 1}, "invalid_a1"),
+        ("forbid", {"allow_none": True}, "forbidden_rule"),
+    ]
+    for tag, rules, _code in cases:
+        _write_json(os.path.join(od, "%s.json" % tag),
+                    _ov_rule(rid="OVR-A1-%s" % tag.upper(), rules={"A1": rules}))
+    cands, diags = overrides.load_overrides(overrides_dir=od, as_of="2026-03-15",
+                                            warn_stdout=False)
+    by_id = {x.get("id", ""): x for x in diags}
+    loaded_ids = {c["id"] for c in cands}
+    check({"OVR-A1-OK45", "OVR-A1-OK30", "OVR-A1-OK60"} <= loaded_ids,
+          "A1.max_frame_scale 合法边界 [30,60] 全部加载",
+          "loaded=%r" % sorted(loaded_ids))
+    for tag, _rules, want_code in cases:
+        if want_code is None:
+            continue
+        dg = by_id.get("OVR-A1-%s" % tag.upper()) or {}
+        check(dg.get("status") == "invalid" and dg.get("code") == want_code,
+              "A1 覆盖越界/越权被拒载：%s -> %s" % (tag, want_code),
+              "diag=%r" % dg)
+    ctx = {"file_name": "客户甲-图纸", "order_nos": [], "customers": [],
+           "projects": [], "drawing_titles": []}
+    _active, merged = overrides.match_overrides(cands, ctx)
+    check((merged.get("scalars") or {}).get("A1.max_frame_scale", {}).get("value")
+          in (30.0, 45.0, 60.0),
+          "A1.max_frame_scale 以标量形式进入 merged.scalars",
+          "scalars=%r" % (merged.get("scalars"),))
+
+
+# --------------------------------------------------------------------------
+# 用例 39：lite 版开工自动替换为完整版（bundle 元数据 + 同版本升级 + 防环 + 护栏）
+# --------------------------------------------------------------------------
+@case
+def test_lite_auto_upgrade_to_full():
+    from pathlib import Path
+    from unittest import mock
+    import update_skill as us
+    import package_skill as ps
+    import publish_release as pr
+
+    # --- 1) bundle 元数据助手 ---
+    check(ps.bundle_kind(True) == "full" and ps.bundle_kind(False) == "lite",
+          "LITE-1 package_skill.bundle_kind 正确区分 full/lite")
+    check(pr.bundle_from_zip_name("dwg-audit-2.5.0.zip") == "full"
+          and pr.bundle_from_zip_name("dwg-audit-2.5.0-lite.zip") == "lite"
+          and pr.bundle_from_zip_name("dwg-audit-2.5.0-lite-wrapped.zip") == "lite",
+          "LITE-1 publish_release.bundle_from_zip_name 覆盖普通/lite/lite-wrapped")
+
+    zdir = workdir("lite-pkg-meta")
+    mf = os.path.join(zdir, "manifest.json")
+    with open(mf, "w", encoding="utf-8") as fh:
+        json.dump({"name": "dwg-audit", "version": "2.5.0",
+                   "update": {"auto_update": True}}, fh)
+    b_lite = json.loads(ps.manifest_bytes_for_bundle(mf, False).decode("utf-8"))
+    b_full = json.loads(ps.manifest_bytes_for_bundle(mf, True).decode("utf-8"))
+    check(b_lite.get("bundle", {}).get("kind") == "lite"
+          and b_lite["bundle"]["vendor"] == []
+          and b_lite.get("version") == "2.5.0"
+          and b_full.get("bundle", {}).get("kind") == "full",
+          "LITE-1 package_skill 打包时改写 bundle.kind 且保留其他字段",
+          "lite=%r full=%r" % (b_lite, b_full))
+
+    with mock.patch.object(pr, "api", return_value=(200, {"sha": "x"})):
+        pub = pr.write_manifest("lxj5820/dwg-audit", "token", "2.5.0",
+                                "https://example.invalid/a.zip", "abc", True,
+                                "dwg-audit-2.5.0-lite.zip")
+    check((pub.get("bundle") or {}).get("kind") == "lite",
+          "LITE-1 publish_release.write_manifest 按 zip 名写入 bundle.kind=lite",
+          "pub=%r" % pub)
+
+    # --- 2) 同版本 lite→full 端到端 ---
+    d = workdir("lite-up-full")
+    remote = Path(d) / "remote"
+    remote.mkdir(parents=True, exist_ok=True)
+    zip_full = remote / "dwg-audit-2.5.0.zip"
+    # 清单 URI 可先由目标路径算出，再写进 full 包内，确保替换后的第二次 --auto 仍能自查
+    uri = (remote / "manifest.json").resolve().as_uri()
+    sha = _upd_make_release_zip(
+        zip_full, version="2.5.0", bundle_kind="full", manifest_url=uri,
+        extra_files={"full_only.txt": "FULL-PAYLOAD",
+                     "vendor/cadcraft/cli.exe": "converter"},
+    )
+    _upd_write_remote_manifest(
+        remote / "manifest.json", version="2.5.0",
+        package_url=zip_full.resolve().as_uri(), sha256=sha, bundle_kind="full",
+    )
+    user_meta = {"user": "测试用户乙", "prefs": {"theme": "night"}}
+    install = _upd_make_install_dir(
+        d, version="2.5.0", bundle_kind="lite", manifest_url=uri,
+        user_meta=user_meta, extra_files={"lite_only.txt": "OLD"},
+    )
+
+    rc, obj, ok, out, err = _upd_run_auto_cli(install)
+    check(rc == 0 and ok and err == "" and "Traceback" not in out + err,
+          "LITE-2 同版本 lite→full --auto 静默执行、退出码 0、单行 JSON",
+          "rc=%r ok=%r out=%r err=%r" % (rc, ok, out, err))
+    check(isinstance(obj, dict) and obj.get("status") == "updated"
+          and obj.get("from_version") == "2.5.0" and obj.get("to_version") == "2.5.0"
+          and obj.get("bundle_from") == "lite" and obj.get("bundle_to") == "full"
+          and obj.get("sha256") == sha,
+          "LITE-2 返回 status=updated 且 bundle_from=lite/bundle_to=full（版本不变）",
+          "obj=%r" % (obj,))
+    new_manifest = json.loads((install / "manifest.json").read_text(encoding="utf-8"))
+    check((new_manifest.get("bundle") or {}).get("kind") == "full"
+          and (install / "full_only.txt").read_text(encoding="utf-8") == "FULL-PAYLOAD"
+          and (install / "vendor" / "cadcraft" / "cli.exe").is_file()
+          and not (install / "lite_only.txt").exists(),
+          "LITE-2 本地已替换为完整版：新增转换器与 full 专属文件、lite 文件消失",
+          "manifest=%r" % new_manifest)
+    check(json.loads((install / "_user_meta.json").read_text(encoding="utf-8")) == user_meta,
+          "LITE-2 _user_meta.json 在 bundle 替换后完整保留",
+          "got=%r want=%r" % (
+              json.loads((install / "_user_meta.json").read_text(encoding="utf-8")), user_meta))
+    leftovers = [n for n in os.listdir(d)
+                 if n.startswith(("dwg-audit.bak-", "dwg-audit.old-", "dwg-audit.failed-",
+                                  ".dwg-audit-download-", ".dwg-audit-stage-"))]
+    check(leftovers == [],
+          "LITE-2 bundle 替换完成后无 .bak-/.old-/.failed- 与临时目录残骸",
+          "leftovers=%r" % leftovers)
+
+    # --- 3) 防环：二次 --auto 不再替换 ---
+    snap_before = _upd_snapshot_dir(install)
+    rc2, obj2, ok2, _, _ = _upd_run_auto_cli(install)
+    check(rc2 == 0 and ok2 and obj2.get("status") == "up_to_date"
+          and obj2.get("local_bundle") == "full" and obj2.get("remote_bundle") == "full",
+          "LITE-3 二次 --auto 判 up_to_date，不再触发 bundle 替换",
+          "obj=%r" % obj2)
+    check(_upd_snapshot_dir(install) == snap_before,
+          "LITE-3 二次 --auto 对安装目录零改动（防环验证）")
+
+    # --- 4) 不触发替换的分支 ---
+    def _run_pair(tag, local_kind, local_ver, remote_kind, remote_ver):
+        dd = workdir("lite-pair-" + tag)
+        rr = Path(dd) / "remote"
+        z = rr / ("dwg-audit-%s.zip" % remote_ver)
+        sh = _upd_make_release_zip(z, version=remote_ver, bundle_kind=remote_kind)
+        u = _upd_write_remote_manifest(rr / "manifest.json", version=remote_ver,
+                                       package_url=z.resolve().as_uri(), sha256=sh,
+                                       bundle_kind=remote_kind)
+        ins = _upd_make_install_dir(dd, version=local_ver, bundle_kind=local_kind,
+                                    manifest_url=u)
+        _rc, _obj, _ok, _out, _err = _upd_run_auto_cli(ins)
+        return _obj or {}
+
+    o1 = _run_pair("full-local", "full", "2.5.0", "lite", "2.5.0")
+    o2 = _run_pair("lite-remote", "lite", "2.5.0", "lite", "2.5.0")
+    o3 = _run_pair("local-newer", "lite", "2.6.0", "full", "2.5.0")
+    check(o1.get("status") == "up_to_date" and o2.get("status") == "up_to_date"
+          and o3.get("status") == "up_to_date",
+          "LITE-4 full→远端 lite、lite→远端 lite、本地版本更高均不替换/不降级",
+          "o1=%r o2=%r o3=%r" % (o1, o2, o3))
+
+    # 历史远端清单无 bundle 字段时按 full 处理，lite 安装仍可升级
+    d4 = workdir("lite-legacy-remote")
+    rr4 = Path(d4) / "remote"
+    z4 = rr4 / "dwg-audit-2.5.0.zip"
+    sh4 = _upd_make_release_zip(z4, version="2.5.0")   # 包内也无 bundle → 视为 full
+    u4 = _upd_write_remote_manifest(rr4 / "manifest.json", version="2.5.0",
+                                    package_url=z4.resolve().as_uri(), sha256=sh4)
+    ins4 = _upd_make_install_dir(d4, version="2.5.0", bundle_kind="lite", manifest_url=u4)
+    _rc4, o4, _ok4, _, _ = _upd_run_auto_cli(ins4)
+    check(o4.get("status") == "updated" and o4.get("bundle_to") == "full",
+          "LITE-4 历史远端清单无 bundle 时按 full 处理，lite 安装照常升级",
+          "obj=%r" % o4)
+
+    # --- 5) 护栏仍生效 ---
+    d5 = workdir("lite-git-guard")
+    ins5 = _upd_make_install_dir(d5, version="2.5.0", bundle_kind="lite", manifest_url=uri)
+    (ins5 / ".git").mkdir()
+    _rc5, o5, _ok5, _, _ = _upd_run_auto_cli(ins5)
+    check(o5.get("status") == "skipped_git_repo",
+          "LITE-5 lite 安装仍受 .git 开发库护栏保护",
+          "obj=%r" % o5)
+
+    d6 = workdir("lite-bad-sha")
+    rr6 = Path(d6) / "remote"
+    z6 = rr6 / "dwg-audit-2.5.0.zip"
+    sh6 = _upd_make_release_zip(z6, version="2.5.0", bundle_kind="full")
+    u6 = _upd_write_remote_manifest(rr6 / "manifest.json", version="2.5.0",
+                                    package_url=z6.resolve().as_uri(),
+                                    sha256="0" * 64, bundle_kind="full")
+    ins6 = _upd_make_install_dir(d6, version="2.5.0", bundle_kind="lite", manifest_url=u6)
+    snap6 = _upd_snapshot_dir(ins6)
+    _rc6, o6, _ok6, _, _ = _upd_run_auto_cli(ins6)
+    check(o6.get("status") == "skipped_error" and _upd_snapshot_dir(ins6) == snap6,
+          "LITE-5 SHA256 校验失败时 lite 安装静默跳过且原目录无损",
+          "obj=%r" % o6)
+
+    # --- 6) do_check 也报告 bundle 升级可用性（用未升级的 lite 安装） ---
+    d7 = workdir("lite-check")
+    ins7 = _upd_make_install_dir(d7, version="2.5.0", bundle_kind="lite", manifest_url=uri)
+    args = us.build_parser().parse_args(["--check", "--install-dir", str(ins7)])
+    checked = us.do_check(args, ins7, json.loads(
+        (ins7 / "manifest.json").read_text(encoding="utf-8")))
+    check(checked.get("available") is True and checked.get("up_to_date") is False
+          and checked.get("local_bundle") == "lite" and checked.get("remote_bundle") == "full",
+          "LITE-6 do_check 在 lite→full 同版本场景报告 available=True 与 bundle 字段",
+          "checked=%r" % checked)
 
 
 # --------------------------------------------------------------------------

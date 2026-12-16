@@ -52,8 +52,12 @@ ALLOWED_TOP_KEYS = {
 }
 
 ALLOWED_RULE_KEYS = {
-    "R9", "R13", "R16", "R6", "R10", "notes_for_reviewer",
+    "R9", "R13", "R16", "R6", "R10", "A1", "notes_for_reviewer",
 }
+
+# A1 图框插入缩放上限特批范围（可放宽至 30~60 倍；不得放宽非等比缩放/无图框块）
+A1_MAX_FRAME_SCALE_MIN = 30.0
+A1_MAX_FRAME_SCALE_MAX = 60.0
 
 # 已于 v2.4.1 正式停用的覆盖规则键：配置 JSON 中仍保留时不判整文件 invalid，
 # 自动忽略并输出 warning 级诊断（status: "deprecated_rule" / "deprecated_only"）。
@@ -86,6 +90,8 @@ FORBIDDEN_SUBKEYS_LOWER = {
     "R16": {"disable", "disabled", "skip", "enabled", "allow_no_items", "ignore_no_items"},
     "R6": {"disable", "disabled", "skip", "enabled"},
     "R10": {"disable", "disabled", "skip", "enabled"},
+    "A1": {"disable", "disabled", "skip", "enabled", "allow_none",
+           "allow_no_frame", "allow_non_uniform", "relax_non_uniform"},
 }
 
 ALLOWED_R6_EXEMPT_VIEWS = {"结构图", "剖面图", "侧视图"}
@@ -569,6 +575,25 @@ def _validate_rule_object(obj, filename):
         norm_rules["R10"] = {
             "extra_allowed_dim_layers": [x.strip() for x in r10["extra_allowed_dim_layers"]]
         }
+
+    if "A1" in rules:
+        a1 = rules["A1"]
+        if not isinstance(a1, dict) or not a1:
+            return False, None, "invalid_a1", "rules.A1 必须为非空对象", 0
+        for subk in a1:
+            if str(subk).lower() in FORBIDDEN_SUBKEYS_LOWER["A1"]:
+                return False, None, "forbidden_rule", "rules.A1 禁止设置 %s" % subk, 0
+            if subk != "max_frame_scale":
+                return False, None, "invalid_a1", "rules.A1 含未知参数：%s" % subk, 0
+        val = a1.get("max_frame_scale")
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return False, None, "invalid_a1", "rules.A1.max_frame_scale 必须为数值（非布尔）", 0
+        if not (A1_MAX_FRAME_SCALE_MIN <= float(val) <= A1_MAX_FRAME_SCALE_MAX):
+            return False, None, "invalid_a1_range", (
+                "rules.A1.max_frame_scale 必须在 [%s, %s]：%r"
+                % (A1_MAX_FRAME_SCALE_MIN, A1_MAX_FRAME_SCALE_MAX, val)
+            ), 0
+        norm_rules["A1"] = {"max_frame_scale": float(val)}
 
     if "notes_for_reviewer" in rules:
         nfr = rules["notes_for_reviewer"]
@@ -1085,6 +1110,8 @@ def merge_overrides(matched_rules):
         scalar_specs = []
         if "R6" in rules and "section_substitutes_side" in rules["R6"]:
             scalar_specs.append(("R6.section_substitutes_side", rules["R6"]["section_substitutes_side"]))
+        if "A1" in rules and "max_frame_scale" in rules["A1"]:
+            scalar_specs.append(("A1.max_frame_scale", rules["A1"]["max_frame_scale"]))
 
         for skey, sval in scalar_specs:
             if skey not in scalar_winners:

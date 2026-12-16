@@ -1,5 +1,38 @@
 # 版本记录
 
+## 2.5.0 — 2026-12-16三视图总体尺寸核对升级、图框插入缩放特批与 lite 自动换完整版（回归测试 **406 → 445 项**，+39 项）：
+
+- **口径升级 · R17 三视图总体尺寸核对**（`tools/audit.py`、`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：
+  - 由旧「最近视图标题归组 + 出候选」重写为结构化三轴核对：按标注包围盒间隙聚类视图区域，绑定 `view_type`/`face_id` 并隔离附件小件；单页执行长对正（总宽 W）、高平齐（总高 H）、宽相等（总深 D，支持多深集合包含校验），统一容差 ±2.0mm。
+  - `view_dim_checks[]` 新增页级 `verdict`（`ok`/`need_confirm`/`mismatch`）、结构化 `views[]`（`overall_w/h/d`、`overall_d_values`、`is_attachment`）、逐轴 `checks[]` 与候选 `axis`/`verdict`/`confidence`/`diff`/`possible_craft_offset`；识别常见工艺口径差（门板厚/背板/踢脚/收口等），1 对 1 无佐证或橱柜/上下柜模糊场景降为 `need_confirm`。
+  - **只出提示、不判红线、不扣 B/D 组分数**：`mismatch` 写 `manual[]` 或 `issues[].sev:"提示"` 供人工复核，`need_confirm` 转人工/视觉复核；`facts_summary.json` 摘要保留 `verdict` 与核对计数。
+- **新特性 · 图框插入缩放判定与 `A1.max_frame_scale` 特批**（`tools/audit.py`、`tools/overrides.py`、`standards/overrides/_template.json`、`standards/README.md`）：
+  - `facts.json.template` 新增 `scale_limit`（默认 30.0 倍）/ `scale_tolerance`（0.05）、`frame_scales`（每页 `{page, scale, xscale, yscale, ok}`）、`scale_exceeded_pages` / `scale_ok` 与 `non_uniform_scale_pages`：**可以小，不能大**；非等比缩放单独记录，且绝不进入可放宽的超限页集合。
+  - 局部覆盖白名单新增 `A1.max_frame_scale`（标量，仅允许 `[30.0, 60.0]`；`disable`/`allow_none`/`allow_non_uniform` 等越权子键 Fail-Closed 拒载），高优胜出并记 `shadowed_by`。
+  - 运行时 `_apply_template_overrides` 仅在存在图框块且确有原先超限页被放行时才放宽上限，保留 `raw_scale_limit`/`raw_scale_exceeded_pages` 原值并写入 `applied_effects`（clause=`A1`）；`frame_state=="none"`（无图框块）与非等比缩放页**绝不放宽**，双轨留痕转入 `policy_overrides[]`。
+- **文档与版本同步**（`SKILL.md`、`docs/USER_GUIDE.md`、`manifest.json`）：版本号升至 `2.5.0`；`SKILL.md` 增 R17/A1 查读入口，标准与报告 schema 明确 R17 只提示、A1 缩放非红线。
+- **新特性 · lite 版开工自动替换为完整版**（`tools/package_skill.py`、`tools/publish_release.py`、`tools/update_skill.py`、`SKILL.md`）：lite 包打包时写入 `bundle.kind: "lite"`（不再谎报 full），发布清单按 zip 名写入 `bundle.kind`；`update_skill.py --auto` 在**版本号相同但本地 lite、云端 full** 时也执行静默替换，返回 `bundle_from`/`bundle_to`，沿用既有 `updated` 路由重新读取 SKILL.md。解压后校验包内 bundle 防环，历史清单无 `bundle` 字段时按 full 兼容；5 条护栏、强制 SHA256、`_user_meta.json` 保留与原子回滚不变。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 R17 三轴判定/工艺口径差/宽相等 depth 核对、A1 缩放判定/特批放宽/参数边界 Fail-Closed，以及 lite→full 端到端替换、防环、护栏与 bundle 元数据共 39 项断言。
+
+## 2.4.2 — 2026-12-15
+
+自动静默升级上线与更新器安全加固、口径最终收口（回归测试 **377 → 406 项**，+29 项）：
+
+- **新特性 · `update_skill.py --auto` 自动静默升级与 `--quiet` 模式**（`tools/update_skill.py`、`manifest.json`）：
+  - 开工前单次执行 `python tools/update_skill.py --auto`（默认开启 `--quiet` 仅输出单段 JSON），有新版时自动完成校验、备份、原子替换与旧备份清理，无须打断用户确认。
+  - 内置 **5 条安全护栏**：`DWG_AUDIT_NO_AUTO_UPDATE=1` 环境变量关闭（`skipped_disabled`）、`manifest.json` 中 `update.auto_update: false` 关闭（`skipped_disabled`）、安装目录含 `.git` 本地开发仓库自保护（`skipped_git_repo`）、强制 SHA256 校验与失败自动回滚清残骸、独立超时控制（检查 10s / 下载 120s）且任何异常均捕获降级为 `skipped_error`（退出码 `0`，绝不阻断审图）。
+- **安全加固 · 占位域名全来源拦截、回滚残骸清理与 POSIX symlink 校验**（`tools/update_skill.py`）：
+  - 统一对所有清单 URL 来源（本地 `manifest.json`、`--manifest-url`、环境变量 `DWG_AUDIT_MANIFEST_URL`）拦截 `example.com` 等占位域名；
+  - `--auto` 升级失败回滚后自动清理遗留的 `.bak-` / `.failed-` 残骸目录；
+  - 补齐 zip 成员 POSIX 符号链接（symlink）校验拦截。
+- **文档与版本同步**（`SKILL.md`、`workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`、`manifest.json`）：
+  - `SKILL.md`「启动检查」全面切为 `--auto` 自动静默升级策略（升级后重新读取新版 `SKILL.md` 与 `standards/` 直接进入审图，明确一次会话仅开工前跑一次与关闭方式）；
+  - 同步更新 `workflow/MAINTAIN.md`、`tools/README.md`、`docs/USER_GUIDE.md`（适用版本升至 v2.4.2）及三处版本号至 `2.4.2`。
+- **口径变更 · 取消安装地址省/市检查并禁输出无效 R3 说明**（`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：安装地址填清楼盘/具体地址即算齐全，不再检查省/市前缀、不扣 C1；R3 仅在展厅单判定，普通订单直接跳过，严禁在 `issues[]`、`scores[].note`、`manual[]` 或 `line` 中输出「未写省/市」「普通订单不判 R3」类说明。
+- **口径变更 · 明确不检查视图说明文字相互重叠或压线**（`standards/scoring.md`、`standards/redlines.md`、`output/report-schema.md`）：立面图、结构图等视图内的说明文字/工艺标注相互重叠或压线不作为审图检查项，不得因此扣 E3/D3 分或写入 `issues[]`、`scores[].note`、`manual[]`。
+- **清理对齐 · 彻底移除残余 `2026.11.24` 模板日期字段并收口 A1 与文档表述**（`tools/audit.py`、`standards/README.md`、`standards/scoring.md`、`output/report-schema.md`）：`facts.json.template` 移除已废弃的 `version_markers`/`version`/`required_version`，只保留 `frame_blocks`/`new_frame_block`/`using_new_frame`/`frame_state`/`verdict`/`rule` 并仅判断图框块名 `泛微图框-2026新`；A1 名称收口为「标准图框（`泛微图框-2026新`）」，`report-schema.md` 中 `policy_overrides[].clauses` 示例替换为 `["R9", "R16"]`。
+- **回归测试扩充**（`tests/test_regression.py`）：新增 `update_skill --auto` 全分支与 `facts.json.template` 精简守门等 29 项断言，总计 **406/406 全部通过**。
+
 ## 2.4.1 — 2026-12-14
 
 审图口径精简收口与一线实图痛点修复（有效红线 13 → 12 条，有效计分点 35 → 34 项，回归测试 **334 → 377 项**）：

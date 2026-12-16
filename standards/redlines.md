@@ -117,6 +117,26 @@
 
 **R14（模板日期标记检查）已于 v2.4.1 正式停用**：新图框块内日期为动态 Filename FIELD，极易随文件保存/转换失真，不再作为红线审核。**R14 与 R8 同级，严禁写入 `redlines[]` 或 `issues[]`**（`validate_report.py` 会直接拦截）。若业务特批沿用历史旧图框，只需在 `standards/overrides/` 配置 `R9.allow_frame_blocks`，无需再配 `R14`。
 
+## 三视图总体尺寸核对（R17，机检候选提示；非红线）
+
+`facts.json.view_dim_checks[]` 是三视图总体尺寸的**机检候选**：用标注包围盒几何聚类绑定视图类型与面号，
+隔离附件小件，执行单页**长对正（总宽 W）/ 高平齐（总高 H）/ 宽相等（总深 D）**三轴核对（容差 ±2.0mm），
+并识别常见工艺口径差（门板厚/背板/踢脚/收口等）。**只出提示，不直接下红线结论**：
+
+| 字段 | 含义 |
+|---|---|
+| `verdict` | 页级结论：`ok` / `need_confirm` / `mismatch` |
+| `views[]` | 结构化视图：`view_type`、`face_id`、`is_attachment`、`overall_w/h/d`、`overall_d_values`（多深） |
+| `checks[]` | 逐轴比对：`axis`（width/height/depth）、`values`、`agree`、`verdict`、`ok` |
+| `candidates[]` | 冲突明细：`rule`、`axis`、`verdict`（`mismatch` / `need_confirm`）、`confidence`、`diff`、`views`、`points`、`detail` |
+
+- `mismatch`（视图类型明确且有 ≥2 个多数派佐证）只作**人工复核线索**，写 `report.json.manual[]` 或
+  `issues[].sev: "提示"`；**禁止写入 `redlines[]`**，不改变一票否决结论。
+- `need_confirm`（1 对 1 无佐证、工艺口径差、橱柜/上下柜模糊场景）一律转人工/视觉复核。
+
+图框插入缩放由 `template.frame_scales` / `scale_exceeded_pages` / `non_uniform_scale_pages` 记录（见 `standards/README.md`），
+**不是红线**，A1 按特批口径评定；仅 `standards/overrides/` 的 `A1.max_frame_scale` 可放宽等比放大上限，且不得放宽无图框块与非等比缩放页。
+
 ## 右侧信息栏唯一审核区（底部固定栏与左侧边框不审核）
 
 图框信息**只审核右侧信息栏**，其余边框区域一律不审核、不采集、不污染 `door_evidence`：
@@ -404,7 +424,7 @@ R16 五金同理：全单任意页右侧信息栏里把五金厂家/名称写清
   泛微标准图框的签字栏只有「制图」「审核」，**没有「客户签字」栏**——
   不得判「客户签字栏为空」，也不要写进 issues。判 C15 只看制图、审核是否署名。
   同理，凡判某栏「为空/缺失」前，先用 `texts` 确认该栏名在右侧信息栏里真实存在。
-- **R3 只在「展厅单」成立**：先确认订单类型。普通订单地址齐全不算违规，只检查是否缺省市。
+- **安装地址不检查省/市 & R3 仅限展厅单**：安装地址填写了具体楼盘/地址即算齐全，**不检查是否填写省/市前缀**（不得因未写省/市扣 C1 或写入 `issues[]`）。R3 仅在明确为「展厅单」时判定；**普通订单直接跳过，严禁在报告正文、`issues[]`、`scores[].note` 或 `manual[]` 中输出「未写省/市」「普通订单不判 R3」这类说明**。
 - **视图标题可能藏在块属性里**：很多模板把「俯视图/立面图/剖面图」做成块里的 ATTDEF 候选，实例上通过 ATTRIB 选一个显示。只读 TEXT/MTEXT 会漏。`audit.py` 已采集 ATTRIB（`src` 里带 `>attr`）。
 - **R6 严格区分侧视图与剖面图**：剖面图不再替代侧视图（`SECTION_SUBSTITUTES_SIDE = False`）。判定 R6 一律以 `cabinets.json` 的 `required` / `missing` / `complete` 为准，不读单页 `views`，也不以 `side_ok` / `side_source` 代替判定。
 - **R5 判定边界（同柜多面允许 vs 跨柜同框违规）**：
@@ -415,6 +435,7 @@ R16 五金同理：全单任意页右侧信息栏里把五金厂家/名称写清
 - **R10 判据（防空数组误判）**：判 R10 需**同时查看** `dim_layers_frame` 与 `dim_layers_frame_override`（`facts_summary.json` 中展平为 `dimensions.in_frame_layers` 与 `dimensions.matched_layers` / `dimensions.overridden` / `dimensions.override_ids`）：若 `YQ_DIM` 在 `dim_layers_frame` 中，**或** `matched_layers` 非空且剩余 `dim_layers_frame` 为空 `[]`（或不含未放行的客户旧标注层），则 **R10 通过**并将对应 `override_id` 写入 `report.json.policy_overrides[]`；**切忌因剔除特批放行图层后 `dim_layers_frame == []` 而误判命中 R10**。原图区那几百条旧标注不算数，别用全局 `dim_layers`。
 - **R1 经销商名机检有限**：`门店信息` 正则只认「经销/代理/专卖店/门店/加盟/展厅」这类字眼，抓不到「某经销商」这种纯品牌名。所以 R1 实际是人工判：**只看图框内的图签抬头与图框内文字**，原图头部那块带 LOGO 的品牌区不判。
 - **E1 字高审核已正式停用（v2.4.1）**：标注、正文与表头字高（原 `h < 60`）均不再审核，不得作为扣分项或问题写入 `issues[]` 或 `scores[E].items`（`validate_report.py` 会直接拦截 `E1`）。
+- **不检查视图说明文字重叠或压线**：立面图、结构图等视图内的说明文字/工艺标注相互重叠或压线不作为审图检查项，不扣分、不写入 `issues[]` 或 `manual[]`。
 - **打印样式（原 R12，现 E2，1 分）**：DXF 无法判，只能查 PDF 属性；未提供 PDF 时按 50% 给分并在人工复核里注明。
 - **原图区的问题不进报告正文**：`contact_hits_original` / `other_hits_original` 里再扎眼的东西（经销商名、设计师手机号）也**不得**写进 `redlines[]` 或 `issues[]`，更不能因此扣分。要说明「本次未对原图区判定」，写进 `manual[]` 一句即可。
 - **制图栏电话是放行项，不是问题项**：`allowed: true` 的命中不要写进任何问题列表，可以写进报告亮点（「制图栏署名齐全，便于售后追溯」）。

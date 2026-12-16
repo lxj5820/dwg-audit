@@ -15,6 +15,7 @@ import sys
 import os
 import re
 import json
+import math
 import collections
 
 import ezdxf
@@ -43,11 +44,11 @@ PHONE_RE = re.compile(r"1[3-9]\d{9}|(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}")
 # 制图栏：允许署我方设计师姓名 + 电话（2026-11-18 业务口径）
 DRAWING_FIELDS = ("制图", "绘图", "设计人", "制图人", "制图者")
 
-# 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
+# 图框块名判定（R9：只判断图框块名为「泛微图框-2026新」）
 NEW_FRAME_BLOCK = "泛微图框-2026新"
-REQUIRED_TPL_VERSION = "2026.11.24"
-TPL_VERSION_RE = re.compile(
-    r"泛微[-\uFF0D\s]制图模板\s*([0-9]{4}[.\-/][0-9]{1,2}[.\-/][0-9]{1,2})")
+# 图框块插入缩放倍数判定（A1：可以小，不能大；scale <= MAX_FRAME_SCALE + FRAME_SCALE_TOL 合格）
+MAX_FRAME_SCALE = 30.0
+FRAME_SCALE_TOL = 0.05
 
 # 图框底部固定模板栏名黑名单（归一化去空白/冒号/下划线/连字符后匹配）与右侧竖排信息栏锚点
 BOTTOM_FIXED_LABELS = {
@@ -134,13 +135,6 @@ def _filter_right_panel_items(page_items, page_box):
     ]
     right_only = [it for it in cleaned if it.get("x", 0.0) >= right_panel_x]
     return right_only if right_only else cleaned
-
-
-def _ver_key(value):
-    """把 2026.11.24 / 2026/11/24 归一成可比较的整数元组。"""
-    parts = re.split(r"[.\-/]", value or "")
-    return tuple(int(p) for p in parts if p.isdigit())
-
 
 
 def normalize(s):
@@ -1137,7 +1131,7 @@ def _compact_key_info(key_info):
 
 
 def _compact_view_dims(view_dim_checks):
-    """摘要版三视图核对：一致页只留一行结论，有候选才展开候选与尺寸坐标。
+    """摘要版三视图核对：一致页只留一行结论，有候选/冲突才展开明细与尺寸坐标。
 
     完整视图清单（每个视图的包围盒、覆盖率、对齐比对）只留在 facts.json，
     避免把几十 KB 的几何明细塞进 AI 的上下文。
@@ -1145,12 +1139,17 @@ def _compact_view_dims(view_dim_checks):
     out = []
     for c in view_dim_checks or []:
         cands = c.get("candidates") or []
+        verdict = c.get("verdict") or ("ok" if not cands else "need_confirm")
         row = {"page": c.get("page"), "ok": not cands,
+               "verdict": verdict,
                "views": len(c.get("views") or []),
                "checks": len(c.get("checks") or [])}
         if cands:
             row["candidates"] = [
-                {"rule": k.get("rule"), "confidence": k.get("confidence"),
+                {"rule": k.get("rule"), "axis": k.get("axis"),
+                 "verdict": k.get("verdict"), "confidence": k.get("confidence"),
+                 "possible_craft_offset": bool(k.get("possible_craft_offset")),
+                 "diff": k.get("diff"),
                  "views": k.get("views"), "points": k.get("points"),
                  "detail": k.get("detail")}
                 for k in cands]
@@ -1179,7 +1178,11 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
     for f in facts.get("frames") or []:
         frames.append({
             "block": f.get("block"),
+            "page": f.get("page"),
             "bbox": f.get("bbox"),
+            "xscale": f.get("xscale"),
+            "yscale": f.get("yscale"),
+            "scale": f.get("scale"),
             "attribs": {k: _clip(v) for k, v in (f.get("attribs") or {}).items()},
         })
 
@@ -1269,31 +1272,192 @@ def build_facts_summary(facts, page_boxes, void_pages, page_key_info):
 
 
 # ---------------------------------------------------------------------------
-# 三视图柜体尺寸核对（候选提示，不下结论）
+# 三视图柜体总体尺寸核对（R17：单页长/高/深三轴核对 + 结构化视图输出供跨页汇总）
 #
-# 旧实现按「最近的视图标题文字」把标注归组，两种情况必错：
-#   1) 立面图与俯视图同列上下排布时，高度标注被拉到下面的俯视图（2395 被当成深度）；
-#   2) 图框里的视图标题常是动态块，同一坐标并存「立面图/结构图/俯视图/剖面图」
-#      多个互斥文字（只显示其一），按文字配对根本分不开。
-# 新实现只认几何：
-#   a. 同一页的标注按包围盒间隙聚类成「视图区域」（同列上下的两个视图 y 向有明确空档）；
-#   b. 区域内部按「标注跨度 / 视图该向总跨度」的覆盖率选总体尺寸，覆盖不足 60% 的
-#      内部隔板标注不参与；
-#   c. 把各视图的总体尺寸当多值集合互相核对：同一柜体只应有宽/高/深 3 个不同值，
-#      共享某个尺寸的视图连成一族，族内多出第 4 个值才提示候选。
-# 全程只出候选（level=提示、confirmed=false），由人或视觉复核定夺，不直接下红线结论。
+# 设计原则：
+#   a. 仅扫描 page >= 1、非打叉作废页、且位于图框绘图区（x <= x0 + 0.78*W，排除右侧信息栏与底栏）的标注；
+#   b. 按包围盒间隙聚类成视图区域，结合邻近非歧义视图标题绑定 view_type 与归一化 face_id；
+#      动态块同坐标并存多个互斥视图类型时标 ambiguous，保持 view_type="unknown"；
+#   c. 附件小件隔离：聚类附近带附件词且 view_type=="unknown" 时标 is_attachment=True，不参与主柜比对；
+#   d. 单页执行三轴核对：长对正（总宽 W，投影对齐）、高平齐（总高 H，投影对齐）、
+#      宽相等（总深 D：俯视图垂直总深 ↔ 侧视图/剖面图水平总深，多深优先做集合包含校验 ±2.0mm）；
+#   e. 统一容差 DIM_TOL = 2.0mm，识别 1 对 1 工艺口径差并输出三态 verdict ∈ {ok, mismatch, need_confirm}，
+#      同时保留 candidates[] 兼容字段（level/confirmed/rule/points 等）。
 # ---------------------------------------------------------------------------
 _VIEW_MAP = {
     "俯视图": "top", "平面图": "top",
     # 门图归入立面图（2026-12-12）；此处只用于尺寸核对的分组，与 R6 完整性判定分开
     "立面图": "elevation", "门图": "elevation", "门板图": "elevation", "门型图": "elevation",
+    "立面门型图": "elevation",
     "结构图": "structure", "内部结构图": "structure",
-    # 剖面与侧视在尺寸核对里同组（都要核总高），R6 完整性判定则分开（见 page_analysis.py）
+    # 剖面与侧视在尺寸核对里同组（都要核总高/总深），R6 完整性判定则分开（见 page_analysis.py）
     "侧视图": "side", "剖面图": "side", "剖视图": "side",
 }
+_VIEW_TITLE_PATTERNS = [
+    ("立面门型图", "立面图"),
+    ("柜体结构图", "结构图"),
+    ("内部结构图", "结构图"),
+    ("平面结构图", "俯视图"),
+    ("上柜平面", "俯视图"),
+    ("下柜平面", "俯视图"),
+    ("左侧视图", "侧视图"),
+    ("右侧视图", "侧视图"),
+    ("左视图", "侧视图"),
+    ("右视图", "侧视图"),
+    ("门板图", "立面图"),
+    ("门型图", "立面图"),
+    ("柜体图", "结构图"),
+    ("俯视图", "俯视图"),
+    ("平面图", "俯视图"),
+    ("顶视图", "俯视图"),
+    ("仰视图", "俯视图"),
+    ("立面图", "立面图"),
+    ("结构图", "结构图"),
+    ("侧视图", "侧视图"),
+    ("剖面图", "剖面图"),
+    ("剖视图", "剖面图"),
+    ("门图", "立面图"),
+    ("正面图", "立面图"),
+    ("剖图", "剖面图"),
+    ("俯视", "俯视图"),
+    ("立面", "立面图"),
+    ("结构", "结构图"),
+    ("侧视", "侧视图"),
+    ("剖面", "剖面图"),
+    ("剖视", "剖面图"),
+]
+_VIEW_TITLE_EXCLUDE = (
+    "平面布局", "平面布置", "原始平面", "原始结构", "三视图尺寸",
+    "大样", "放大", "节点",
+)
+_ATTACHMENT_KWS = ("辅助板", "墙板", "收口", "踢脚", "盖线板", "大样", "放大")
+_KITCHEN_FUZZY_KWS = ("橱柜", "厨柜", "厨房", "吊柜", "上柜", "下柜", "地柜", "高柜", "台面")
+_CRAFT_OFFSET_H_VALS = (18.0, 20.0, 36.0, 50.0, 60.0, 80.0, 100.0)
+
+_FACE_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9])([A-Z])(?:[-—]\1)?(?:面)?[-_·]?"
+    r"(?:立面|结构|俯视|平面|顶视|仰视|侧视|左视|右视|剖面|剖视|剖|门板|门型|门|柜体|正面)"
+)
+_FACE_SUFFIX_RE = re.compile(
+    r"(?:立面图?|结构图?|俯视图?|平面图?|顶视图?|仰视图?|侧视图?|左视图?|右视图?|"
+    r"剖面图?|剖视图?|剖图?|门板图?|门型图?|门图?|柜体图?|正面图?)"
+    r"[-_·]?([A-Z])(?:面)?(?![A-Za-z0-9])"
+)
+
 _VIEW_MIN_COVERAGE = 0.6      # 总体尺寸至少要覆盖视图该向跨度的 60%，否则不参与核对
-_VIEW_DIM_TOL = 2.0           # 尺寸一致性容差（图纸单位，通常为 mm）
+DIM_TOL = 2.0                 # R17 统一尺寸一致性容差（图纸单位，通常为 mm）
+_VIEW_DIM_TOL = DIM_TOL       # 向后兼容别名
 _VIEW_CLUSTER_GAP = 0.01      # 视图聚类的间隙容差 = 页框长边 × 该比例
+
+
+def _to_halfwidth_ascii(s):
+    """将全角英数字（Ａ-Ｚ/ａ-ｚ/０-９）转为半角，便于归一化面号。"""
+    out = []
+    for ch in (s or ""):
+        code = ord(ch)
+        if 0xFF21 <= code <= 0xFF3A or 0xFF41 <= code <= 0xFF5A or 0xFF10 <= code <= 0xFF19:
+            out.append(chr(code - 0xFEE0))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _parse_view_title(text):
+    """解析视图标题文本，返回 (view_type, face_id)。
+
+    view_type ∈ {"俯视图", "立面图", "结构图", "侧视图", "剖面图"} 或 None；
+    face_id ∈ {"A", "B", "C", "D", ...} 或 None。
+    """
+    raw = _to_halfwidth_ascii(str(text or "").strip())
+    if not raw or ":" in raw or "：" in raw:
+        return None, None
+    compact = re.sub(r"\s+", "", raw)
+    if not compact or len(compact) > 18:
+        return None, None
+    if any(ex in compact for ex in _VIEW_TITLE_EXCLUDE):
+        return None, None
+    if normalize(compact) in BOTTOM_FIXED_LABELS:
+        return None, None
+    view_type = None
+    for kw, vt in _VIEW_TITLE_PATTERNS:
+        if kw in compact:
+            view_type = vt
+            break
+    if view_type is None:
+        return None, None
+    upper = compact.upper()
+    face_id = None
+    m = _FACE_PREFIX_RE.search(upper)
+    if m:
+        face_id = m.group(1)
+    else:
+        m2 = _FACE_SUFFIX_RE.search(upper)
+        if m2:
+            face_id = m2.group(1)
+    return view_type, face_id
+
+
+def _is_craft_offset(axis, diff):
+    """判断 1 对 1（无第 3 视图多数派佐证）的尺寸差值是否落入常见工艺口径差区间。
+
+    - depth（总深 D）：[16, 27] 或 [7, 11]（门板厚/背板/封边等）
+    - height（总高 H）：{18, 20, 36, 50, 60, 80, 100}（每个值 ±2mm，踢脚/顶封板/台面等）
+    - width（总宽 W）：[16, 52]（收口条/见光板/封板等）
+    """
+    d = abs(float(diff))
+    if axis == "depth":
+        return (16.0 <= d <= 27.0) or (7.0 <= d <= 11.0)
+    if axis == "height":
+        return any(abs(d - v) <= 2.0 for v in _CRAFT_OFFSET_H_VALS)
+    if axis == "width":
+        return 16.0 <= d <= 52.0
+    return False
+
+
+def _point_to_bbox_dist(px, py, bb):
+    """点 (px, py) 到矩形 bbox=(x0,y0,x1,y1) 的 (dx, dy, euclidean_dist)。"""
+    x0, y0, x1, y1 = bb
+    dx = max(x0 - px, 0.0, px - x1)
+    dy = max(y0 - py, 0.0, py - y1)
+    return dx, dy, math.hypot(dx, dy)
+
+
+def _extract_top_depths(ds, gx0, gx1, gy0, gy1, overall_v):
+    """从俯视图的垂直标注中提取全部有效总深候选（支持 L 型/错层/多深柜体）。
+
+    按水平位置分列，每列取跨度最大且覆盖率 >= 35%（值 >= 100mm）的垂直标注，
+    避免同一侧内部的隔板/背板细碎尺寸混入多深集合。
+    """
+    gw = max(float(gx1) - float(gx0), 1.0)
+    gh = max(float(gy1) - float(gy0), 1.0)
+    vals = []
+    if overall_v and "rejected" not in overall_v:
+        vals.append(float(overall_v["value"]))
+    vds = [d for d in ds if d.get("ori") == "v"]
+    if vds:
+        col_gap = max(gw * 0.15, 100.0)
+        sorted_vds = sorted(vds, key=lambda d: (d["geom"][0] + d["geom"][2]) / 2.0)
+        cols = [[sorted_vds[0]]]
+        for d in sorted_vds[1:]:
+            cx = (d["geom"][0] + d["geom"][2]) / 2.0
+            prev_cx = (cols[-1][-1]["geom"][0] + cols[-1][-1]["geom"][2]) / 2.0
+            if cx - prev_cx > col_gap:
+                cols.append([d])
+            else:
+                cols[-1].append(d)
+        for col in cols:
+            best_d = None
+            best_cov = 0.0
+            for d in col:
+                a, b = d["span"]
+                cov = max(0.0, min(b, gy1) - max(a, gy0)) / gh
+                if best_d is None or cov > best_cov + 1e-9:
+                    best_d, best_cov = d, cov
+            if best_d is not None and best_cov >= 0.35 and float(best_d["value"]) >= 100.0:
+                vals.append(float(best_d["value"]))
+    if not vals:
+        return []
+    return [b[0] for b in _dim_buckets(vals, tol=DIM_TOL)]
 
 
 def _dim_geom(d):
@@ -1402,7 +1566,7 @@ def _pick_overall(entries, lo, hi):
 
 def _dim_buckets(values, tol=None):
     """把尺寸值合并成「互不相同」的桶，返回 [(代表值, [原值...])]，按值升序。"""
-    tol = _VIEW_DIM_TOL if tol is None else tol
+    tol = DIM_TOL if tol is None else tol
     buckets = []
     for v in sorted(values):
         if buckets and abs(v - buckets[-1][0]) <= tol:
@@ -1413,10 +1577,11 @@ def _dim_buckets(values, tol=None):
 
 
 def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
-    """单页三视图总体尺寸核对，返回候选结果（不下结论）。无标注时返回 None。"""
+    """单页三视图总体尺寸核对（R17），输出结构化视图与三轴判定。无标注时返回 None。"""
     x0, y0, x1, y1 = page_box
     pw, ph = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
     body_xmax = x0 + pw * body_ratio     # 排除右侧信息栏
+    bottom_ymax = y0 + ph * 0.05         # 排除底栏
     gap = max(pw, ph) * _VIEW_CLUSTER_GAP
 
     geo = []
@@ -1425,57 +1590,166 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
         cx, cy = (bx[0] + bx[2]) / 2.0, (bx[1] + bx[3]) / 2.0
         if cx > body_xmax or not (x0 <= cx <= x1 and y0 <= cy <= y1):
             continue
+        if cy <= bottom_ymax or bx[3] <= y0 + ph * 0.08:
+            continue
         geo.append(g)
     if not geo:
         return None
 
     groups = _cluster_boxes([g["bbox"] for g in geo], gap)
 
-    # 视图标题只作提示：动态块里同一坐标并存多个互斥标题时标记 ambiguous，不参与归组
-    label_pts = collections.defaultdict(set)
+    # 扫描页内绘图区文字：收集视图标题点、附件小件提示词与橱柜/上下柜模糊场景词
+    label_pts = collections.defaultdict(list)   # (rx, ry) -> [(view_type, face_id, raw_text)]
+    attach_pts = []                             # [(x, y, kw, raw_text)]
+    page_kitchen_fuzzy = False
     for it in items:
-        if it.get("page") != page_no or it.get("x", 0) > body_xmax:
+        if it.get("page") != page_no:
             continue
-        nt = normalize(it.get("t", ""))
-        if len(nt) > 10:
+        ix, iy = float(it.get("x", 0.0)), float(it.get("y", 0.0))
+        raw_t = str(it.get("t") or "").strip()
+        if not raw_t:
             continue
-        for kw in _VIEW_MAP:
-            if kw in nt:
-                key = (int(round(float(it.get("x", 0)), -1)),
-                       int(round(float(it.get("y", 0)), -1)))
-                label_pts[key].add(kw)
-                break
+        nt = normalize(raw_t)
+        if nt in BOTTOM_FIXED_LABELS or "三合一孔位朝外" in nt:
+            continue
+        # 橱柜/上下柜模糊词检查（含图纸名称，排除底部固定栏名）
+        if not it.get("is_frame") and any(k in raw_t for k in _KITCHEN_FUZZY_KWS):
+            page_kitchen_fuzzy = True
+        if ix > body_xmax or iy <= bottom_ymax:
+            continue
+        vt, fid = _parse_view_title(raw_t)
+        if vt is not None:
+            key = (int(round(ix, -1)), int(round(iy, -1)))
+            label_pts[key].append((vt, fid, raw_t[:24]))
+            continue
+        if len(nt) <= 24:
+            for akw in _ATTACHMENT_KWS:
+                if akw in raw_t:
+                    attach_pts.append((ix, iy, akw, raw_t[:24]))
+                    break
 
-    views = []
+    # 先构建原始几何聚类
+    raw_clusters = []
     for gi, idxs in enumerate(groups, 1):
         ds = [geo[i] for i in idxs]
         gx0 = min(d["geom"][0] for d in ds)
         gx1 = max(d["geom"][2] for d in ds)
         gy0 = min(d["geom"][1] for d in ds)
         gy1 = max(d["geom"][3] for d in ds)
-        hint = None
-        if label_pts:
-            cx, cy = (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0
-            key = min(label_pts, key=lambda k: (k[0] - cx) ** 2 + (k[1] - cy) ** 2)
-            names = sorted(label_pts[key])
-            hint = {"names": names, "at": [key[0], key[1]], "ambiguous": len(names) > 1}
-        views.append({
-            "view": "v%d" % gi,
-            "bbox": [round(v, 1) for v in (gx0, gy0, gx1, gy1)],
-            "dim_count": len(ds),
-            "overall_w": _pick_overall([d for d in ds if d["ori"] == "h"], gx0, gx1),
-            "overall_h": _pick_overall([d for d in ds if d["ori"] == "v"], gy0, gy1),
-            "label_hint": hint,
+        raw_clusters.append({
+            "gi": gi,
+            "ds": ds,
+            "bbox": (gx0, gy0, gx1, gy1),
         })
-    views.sort(key=lambda v: (round(v["bbox"][0], -2), -round(v["bbox"][1], -2)))
+    # 按坐标稳定排序后再编号 v1, v2, ...
+    raw_clusters.sort(key=lambda c: (round(c["bbox"][0], -2), -round(c["bbox"][1], -2)))
+
+    # 视图标题点归属到距离最近的合法聚类（避免无标题小件误抢远处主视图标题）
+    cluster_labels = collections.defaultdict(list)  # ci -> [(dist, key, recs)]
+    for key, recs in label_pts.items():
+        lx, ly = float(key[0]), float(key[1])
+        best_ci, best_rank = None, None
+        for ci, cl in enumerate(raw_clusters):
+            gx0, gy0, gx1, gy1 = cl["bbox"]
+            gw, gh = max(gx1 - gx0, 1.0), max(gy1 - gy0, 1.0)
+            dx, dy, dist = _point_to_bbox_dist(lx, ly, cl["bbox"])
+            max_dx = max(gw * 0.65, pw * 0.08)
+            max_dy = max(gh * 0.65, ph * 0.14)
+            max_dist = max(max(gw, gh) * 0.85, max(pw, ph) * 0.14)
+            if dx <= max_dx and dy <= max_dy and dist <= max_dist:
+                rank = (dist, dx, dy)
+                if best_rank is None or rank < best_rank:
+                    best_ci, best_rank = ci, rank
+        if best_ci is not None:
+            cluster_labels[best_ci].append((best_rank[0], key, recs))
+
+    # 附件词归属到距离最近的合法聚类
+    cluster_attach = collections.defaultdict(list)  # ci -> [(dist, kw, raw_t)]
+    for ax, ay, akw, araw in attach_pts:
+        best_ci, best_rank = None, None
+        for ci, cl in enumerate(raw_clusters):
+            gx0, gy0, gx1, gy1 = cl["bbox"]
+            gw, gh = max(gx1 - gx0, 1.0), max(gy1 - gy0, 1.0)
+            dx, dy, dist = _point_to_bbox_dist(ax, ay, cl["bbox"])
+            max_dx = max(gw * 0.85, pw * 0.08)
+            max_dy = max(gh * 0.85, ph * 0.10)
+            max_dist = max(max(gw, gh) * 0.95, max(pw, ph) * 0.11)
+            if dx <= max_dx and dy <= max_dy and dist <= max_dist:
+                rank = (dist, dx, dy)
+                if best_rank is None or rank < best_rank:
+                    best_ci, best_rank = ci, rank
+        if best_ci is not None:
+            cluster_attach[best_ci].append((best_rank[0], akw, araw))
 
     def _usable(o):
         return o if (o and "rejected" not in o) else None
 
+    views = []
+    for ci, cl in enumerate(raw_clusters):
+        gx0, gy0, gx1, gy1 = cl["bbox"]
+        ds = cl["ds"]
+        hint = None
+        view_type = "unknown"
+        face_id = None
+        bound_lbls = cluster_labels.get(ci) or []
+        if bound_lbls:
+            bound_lbls.sort(key=lambda x: x[0])
+            _, key, recs = bound_lbls[0]
+            uniq_vts = sorted({r[0] for r in recs})
+            uniq_names = sorted({r[2] for r in recs})
+            is_amb = len(uniq_vts) > 1
+            hint = {
+                "names": uniq_names,
+                "view_types": uniq_vts,
+                "at": [key[0], key[1]],
+                "ambiguous": is_amb,
+            }
+            if not is_amb:
+                view_type = uniq_vts[0]
+                fids = sorted({r[1] for r in recs if r[1]})
+                face_id = fids[0] if len(fids) == 1 else None
+
+        is_attachment = False
+        att_kw = None
+        if view_type == "unknown":
+            att_list = cluster_attach.get(ci) or []
+            if att_list:
+                att_list.sort(key=lambda x: x[0])
+                is_attachment = True
+                att_kw = att_list[0][1]
+
+        overall_w = _pick_overall([d for d in ds if d["ori"] == "h"], gx0, gx1)
+        overall_h = _pick_overall([d for d in ds if d["ori"] == "v"], gy0, gy1)
+        if view_type == "俯视图":
+            overall_d = overall_h
+            overall_d_values = _extract_top_depths(ds, gx0, gx1, gy0, gy1, overall_h)
+        elif view_type in ("侧视图", "剖面图"):
+            overall_d = overall_w
+            overall_d_values = [overall_d["value"]] if _usable(overall_d) else []
+        else:
+            overall_d = None
+            overall_d_values = []
+
+        vrec = {
+            "page": page_no,
+            "view": "v%d" % (ci + 1),
+            "view_type": view_type,
+            "face_id": face_id,
+            "is_attachment": is_attachment,
+            "bbox": [round(v, 1) for v in (gx0, gy0, gx1, gy1)],
+            "dim_count": len(ds),
+            "overall_w": overall_w,
+            "overall_h": overall_h,
+            "overall_d": overall_d,
+            "overall_d_values": overall_d_values,
+            "label_hint": hint,
+        }
+        if att_kw:
+            vrec["attachment_kw"] = att_kw
+        views.append(vrec)
+
     # 投影对齐：真实三视图按制图规则对齐——立面/俯视/结构同列上下时 x 向重合（长对正），
-    # 立面/结构/剖面并排时 y 向重合（高平齐）。这里直接用**总体尺寸标注自身的跨度**判对齐：
-    # 两条总体标注画在同一段投影区间上却写着不同的数，才是真冲突；区间只覆盖一部分的
-    # （局部标注、剖面里的深度标注、一页上的另一个柜体）不算对齐，不参与比较。
+    # 立面/结构/剖面并排时 y 向重合（高平齐）。
     def _aligned(span_a, span_b, min_cov=0.7):
         (a0, a1), (b0, b1) = span_a, span_b
         la, lb = a1 - a0, b1 - b0
@@ -1487,13 +1761,159 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
             return False
         return ov / la >= min_cov and ov / lb >= min_cov
 
-    AXES = (("width", "长对正（总宽不一致）", "总宽", "overall_w"),
-            ("height", "高平齐（总高不一致）", "总高", "overall_h"))
+    def _pt_of(v, o):
+        return {
+            "page": page_no,
+            "view": v["view"],
+            "view_type": v["view_type"],
+            "face_id": v["face_id"],
+            "value": o["value"],
+            "x": o["text"][0],
+            "y": o["text"][1],
+            "span": o["span"],
+            "coverage": o["coverage"],
+        }
+
+    def _emit_group_conflict(axis, rule, human, entries, fuzzy_scene=False):
+        """对一组存在超容差差异的视图生成 checks 判定与 candidates 条目。"""
+        buckets = _dim_buckets([e[1]["value"] for e in entries], tol=DIM_TOL)
+        agree_n = max(len(b[1]) for b in buckets)
+        majority = [b for b in buckets if len(b[1]) == agree_n and agree_n >= 2]
+        out_cands = []
+
+        if majority:
+            maj_val = majority[0][0]
+            peers = [(v, o) for v, o in entries if abs(o["value"] - maj_val) <= DIM_TOL]
+            for value, _members in buckets:
+                if abs(value - maj_val) <= DIM_TOL:
+                    continue
+                for v, o in [(v2, o2) for v2, o2 in entries
+                             if abs(o2["value"] - value) <= DIM_TOL]:
+                    diff = round(abs(o["value"] - maj_val), 1)
+                    if fuzzy_scene and axis == "height":
+                        verdict, conf = "need_confirm", "medium"
+                        tail = "（页内含橱柜/上下柜特征，总高差异降为人工复核确认）"
+                    else:
+                        verdict, conf = "mismatch", "high"
+                        tail = "（已有 %d 个视图多数派佐证，判定 R17 尺寸不一致）" % len(peers)
+                    out_cands.append({
+                        "rule": rule,
+                        "level": "提示",
+                        "confirmed": False,
+                        "verdict": verdict,
+                        "confidence": conf,
+                        "possible_craft_offset": False,
+                        "diff": diff,
+                        "axis": axis,
+                        "views": {v["view"]: o["value"],
+                                  **{p[0]["view"]: p[1]["value"] for p in peers}},
+                        "view_types": {v["view"]: v["view_type"],
+                                       **{p[0]["view"]: p[0]["view_type"] for p in peers}},
+                        "points": [_pt_of(v, o)],
+                        "detail": ("视图 %s（%s）的%s为 %s，与另外 %d 个视图一致值 %s 相差 %smm；%s"
+                                   % (v["view"], v["view_type"], human, o["value"], len(peers),
+                                      "、".join(str(p[1]["value"]) for p in peers), diff, tail)),
+                    })
+        elif len(entries) == 2:
+            (v1, o1), (v2, o2) = entries
+            diff = round(abs(o1["value"] - o2["value"]), 1)
+            craft = _is_craft_offset(axis, diff)
+            both_typed = (v1["view_type"] != "unknown" and v2["view_type"] != "unknown")
+            if craft:
+                verdict = "need_confirm"
+                conf = "medium"
+                detail = (
+                    "视图 %s（%s）与 %s（%s）的%s分别为 %s / %s（差值 %smm），"
+                    "落入常见工艺口径差区间（门板厚/背板/踢脚/收口等）；"
+                    "需复核区分「同基准标错 vs 异基准口径差」"
+                    % (v1["view"], v1["view_type"], v2["view"], v2["view_type"],
+                       human, o1["value"], o2["value"], diff)
+                )
+            elif fuzzy_scene and axis in ("height", "depth"):
+                verdict = "need_confirm"
+                conf = "low"
+                detail = (
+                    "视图 %s（%s）与 %s（%s）的%s不一致（%s / %s，差值 %smm），"
+                    "页内存在橱柜/上下柜或多深特征，需人工/视觉复核确认"
+                    % (v1["view"], v1["view_type"], v2["view"], v2["view_type"],
+                       human, o1["value"], o2["value"], diff)
+                )
+            elif both_typed:
+                verdict = "mismatch"
+                conf = "high"
+                detail = (
+                    "视图 %s（%s）与 %s（%s）的%s不一致（%s / %s，差值 %smm > %smm），"
+                    "视图类型明确且非工艺口径差，判定 R17 尺寸不一致"
+                    % (v1["view"], v1["view_type"], v2["view"], v2["view_type"],
+                       human, o1["value"], o2["value"], diff, DIM_TOL)
+                )
+            else:
+                verdict = "need_confirm"
+                conf = "low"
+                detail = (
+                    "投影对齐的视图 %s（%s）与 %s（%s）的%s不一致（%s / %s，差值 %smm），"
+                    "存在未定型标题且无第三视图佐证，需人工/视觉复核确认"
+                    % (v1["view"], v1["view_type"], v2["view"], v2["view_type"],
+                       human, o1["value"], o2["value"], diff)
+                )
+            out_cands.append({
+                "rule": rule,
+                "level": "提示",
+                "confirmed": False,
+                "verdict": verdict,
+                "confidence": conf,
+                "possible_craft_offset": craft,
+                "diff": diff,
+                "axis": axis,
+                "views": {v1["view"]: o1["value"], v2["view"]: o2["value"]},
+                "view_types": {v1["view"]: v1["view_type"], v2["view"]: v2["view_type"]},
+                "points": [_pt_of(v1, o1), _pt_of(v2, o2)],
+                "detail": detail,
+            })
+        else:
+            # 3+ 视图互不一致（无多数派）
+            vals = [o["value"] for _, o in entries]
+            diff = round(max(vals) - min(vals), 1)
+            all_typed = all(v["view_type"] != "unknown" for v, _ in entries)
+            if fuzzy_scene and axis in ("height", "depth"):
+                verdict, conf = "need_confirm", "medium"
+            elif all_typed:
+                verdict, conf = "mismatch", "high"
+            else:
+                verdict, conf = "need_confirm", "low"
+            out_cands.append({
+                "rule": rule,
+                "level": "提示",
+                "confirmed": False,
+                "verdict": verdict,
+                "confidence": conf,
+                "possible_craft_offset": False,
+                "diff": diff,
+                "axis": axis,
+                "views": {v["view"]: o["value"] for v, o in entries},
+                "view_types": {v["view"]: v["view_type"] for v, _ in entries},
+                "points": [_pt_of(v, o) for v, o in entries],
+                "detail": ("同轴 %d 个视图的%s互不一致（%s，最大差值 %smm）"
+                           % (len(entries), human,
+                              " / ".join("%s=%s" % (v["view"], o["value"]) for v, o in entries),
+                              diff)),
+            })
+        return out_cands
+
+    AXES = (
+        ("width", "长对正（总宽不一致）", "总宽", "overall_w", ("侧视图", "剖面图")),
+        ("height", "高平齐（总高不一致）", "总高", "overall_h", ("俯视图",)),
+    )
 
     checks, candidates = [], []
-    for axis, rule, human, key in AXES:
-        cands = [i for i, v in enumerate(views) if _usable(v.get(key))]  # noqa: E501
-        parent = {i: i for i in cands}
+    for axis, rule, human, key, excl_types in AXES:
+        cands_idx = [
+            i for i, v in enumerate(views)
+            if not v.get("is_attachment")
+            and v.get("view_type") not in excl_types
+            and _usable(v.get(key))
+        ]
+        parent = {i: i for i in cands_idx}
 
         def find(i, _p=parent):
             while _p[i] != i:
@@ -1501,89 +1921,191 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
                 i = _p[i]
             return i
 
-        for oi, i in enumerate(cands):
-            for j in cands[oi + 1:]:
+        for oi, i in enumerate(cands_idx):
+            for j in cands_idx[oi + 1:]:
                 if _aligned(_usable(views[i][key])["span"], _usable(views[j][key])["span"]):
                     ri, rj = find(i), find(j)
                     if ri != rj:
                         parent[rj] = ri
 
         comps = collections.defaultdict(list)
-        for i in cands:
+        for i in cands_idx:
             comps[find(i)].append(i)
 
         for idxs in comps.values():
             if len(idxs) < 2:
                 continue
-            entries = [(views[i]["view"], _usable(views[i][key])) for i in idxs]
-            buckets = _dim_buckets([e[1]["value"] for e in entries])
+            entries = [(views[i], _usable(views[i][key])) for i in idxs]
+            buckets = _dim_buckets([e[1]["value"] for e in entries], tol=DIM_TOL)
             agree_n = max(len(b[1]) for b in buckets)
+            if len(buckets) == 1:
+                checks.append({
+                    "axis": axis,
+                    "views": [v["view"] for v, _ in entries],
+                    "values": {v["view"]: o["value"] for v, o in entries},
+                    "agree": [b[0] for b in buckets if len(b[1]) == agree_n],
+                    "ok": True,
+                    "verdict": "ok",
+                })
+                continue
+            new_cands = _emit_group_conflict(
+                axis, rule, human, entries, fuzzy_scene=page_kitchen_fuzzy
+            )
+            grp_verdict = (
+                "mismatch" if any(c["verdict"] == "mismatch" for c in new_cands)
+                else "need_confirm"
+            )
             checks.append({
                 "axis": axis,
-                "views": [e[0] for e in entries],
-                "values": {e[0]: e[1]["value"] for e in entries},
+                "views": [v["view"] for v, _ in entries],
+                "values": {v["view"]: o["value"] for v, o in entries},
                 "agree": [b[0] for b in buckets if len(b[1]) == agree_n],
-                "ok": len(buckets) == 1,
+                "ok": False,
+                "verdict": grp_verdict,
             })
-            if len(buckets) == 1:
-                continue
-            majority = [b for b in buckets if len(b[1]) == agree_n and agree_n >= 2]
-            if majority:
-                maj_val = majority[0][0]
-                peers = [(e[0], e[1]) for e in entries
-                         if abs(e[1]["value"] - maj_val) <= _VIEW_DIM_TOL]
-                for value, members in buckets:
-                    if abs(value - maj_val) <= _VIEW_DIM_TOL:
-                        continue
-                    for name, o in [(e[0], e[1]) for e in entries
-                                    if abs(e[1]["value"] - value) <= _VIEW_DIM_TOL]:
-                        candidates.append({
-                            "rule": rule,
-                            "level": "提示",
-                            "confirmed": False,
-                            "confidence": "high",
-                            "axis": axis,
-                            "views": {name: o["value"],
-                                      **{p[0]: p[1]["value"] for p in peers}},
-                            "points": [{"view": name, "value": o["value"],
-                                        "x": o["text"][0], "y": o["text"][1],
-                                        "span": o["span"], "coverage": o["coverage"]}],
-                            "detail": ("视图 %s 的%s为 %s，与其投影对齐的 %d 个视图一致为 %s；"
-                                       "该值疑为写错。仅作候选，需人工/视觉复核确认"
-                                       % (name, human, o["value"], len(peers),
-                                          "、".join(str(p[1]["value"]) for p in peers))),
-                        })
-            elif len(entries) == 2:
-                # 1 对 1：两值不同但无第三视图佐证，无法判定哪个错，合并成一条低置信提示
-                (n1, o1), (n2, o2) = entries
-                candidates.append({
-                    "rule": rule,
-                    "level": "提示",
-                    "confirmed": False,
-                    "confidence": "low",
-                    "axis": axis,
-                    "views": {n1: o1["value"], n2: o2["value"]},
-                    "points": [
-                        {"view": n1, "value": o1["value"], "x": o1["text"][0],
-                         "y": o1["text"][1], "span": o1["span"],
-                         "coverage": o1["coverage"]},
-                        {"view": n2, "value": o2["value"], "x": o2["text"][0],
-                         "y": o2["text"][1], "span": o2["span"],
-                         "coverage": o2["coverage"]},
-                    ],
-                    "detail": ("投影对齐的视图 %s 与 %s 的%s不一致（%s / %s），"
-                               "无第三视图佐证，无法判定哪个错；一页多个柜体时也可能只是"
-                               "不同柜体各自的总尺寸。仅作候选，需人工/视觉复核确认"
-                               % (n1, n2, human, o1["value"], o2["value"])),
+            candidates.extend(new_cands)
+
+    # 单页「宽相等（总深 D）」：俯视图垂直总深 ↔ 侧视图/剖面图水平总深
+    top_depth_views = [
+        v for v in views
+        if not v.get("is_attachment")
+        and v.get("view_type") == "俯视图"
+        and (_usable(v.get("overall_d")) or v.get("overall_d_values"))
+    ]
+    side_depth_views = [
+        v for v in views
+        if not v.get("is_attachment")
+        and v.get("view_type") in ("侧视图", "剖面图")
+        and _usable(v.get("overall_d"))
+    ]
+    if top_depth_views and side_depth_views:
+        raw_top_ds = []
+        for tv in top_depth_views:
+            if tv.get("overall_d_values"):
+                raw_top_ds.extend(tv["overall_d_values"])
+            elif _usable(tv.get("overall_d")):
+                raw_top_ds.append(_usable(tv["overall_d"])["value"])
+        top_depths = [b[0] for b in _dim_buckets(raw_top_ds, tol=DIM_TOL)] if raw_top_ds else []
+
+        if len(top_depths) > 1:
+            # 多深俯视图：优先做集合包含校验 ±DIM_TOL
+            unmatched_sides = []
+            for sv in side_depth_views:
+                so = _usable(sv["overall_d"])
+                if not any(abs(so["value"] - td) <= DIM_TOL for td in top_depths):
+                    unmatched_sides.append((sv, so))
+            vals_map = {}
+            for tv in top_depth_views:
+                to = _usable(tv.get("overall_d"))
+                vals_map[tv["view"]] = (to["value"] if to else top_depths[0])
+            for sv in side_depth_views:
+                vals_map[sv["view"]] = _usable(sv["overall_d"])["value"]
+            if not unmatched_sides:
+                checks.append({
+                    "axis": "depth",
+                    "mode": "set_inclusion",
+                    "top_depths": top_depths,
+                    "views": [v["view"] for v in top_depth_views + side_depth_views],
+                    "values": vals_map,
+                    "agree": top_depths,
+                    "ok": True,
+                    "verdict": "ok",
                 })
+            else:
+                checks.append({
+                    "axis": "depth",
+                    "mode": "set_inclusion",
+                    "top_depths": top_depths,
+                    "views": [v["view"] for v in top_depth_views + side_depth_views],
+                    "values": vals_map,
+                    "agree": top_depths,
+                    "ok": False,
+                    "verdict": "need_confirm",
+                })
+                for sv, so in unmatched_sides:
+                    min_diff = round(min(abs(so["value"] - td) for td in top_depths), 1)
+                    craft = _is_craft_offset("depth", min_diff)
+                    pts = [_pt_of(sv, so)]
+                    for tv in top_depth_views:
+                        to = _usable(tv.get("overall_d"))
+                        if to:
+                            pts.append(_pt_of(tv, to))
+                    candidates.append({
+                        "rule": "宽相等（总深不一致）",
+                        "level": "提示",
+                        "confirmed": False,
+                        "verdict": "need_confirm",
+                        "confidence": "medium" if craft else "low",
+                        "possible_craft_offset": craft,
+                        "diff": min_diff,
+                        "axis": "depth",
+                        "top_depths": top_depths,
+                        "views": vals_map,
+                        "view_types": {v["view"]: v["view_type"] for v in top_depth_views + side_depth_views},
+                        "points": pts,
+                        "detail": (
+                            "多深场景下视图 %s（%s）的总深 %s 未命中俯视图有效深度集合 %s（最小差值 %smm），%s"
+                            % (sv["view"], sv["view_type"], so["value"], top_depths, min_diff,
+                               "落入工艺口径差区间，需复核区分「同基准标错 vs 异基准口径差」"
+                               if craft else "需人工/视觉复核确认对应断面深度")
+                        ),
+                    })
+        elif len(top_depths) == 1:
+            entries = []
+            for tv in top_depth_views:
+                to = _usable(tv.get("overall_d"))
+                if to:
+                    entries.append((tv, to))
+            for sv in side_depth_views:
+                so = _usable(sv.get("overall_d"))
+                if so:
+                    entries.append((sv, so))
+            if len(entries) >= 2:
+                buckets = _dim_buckets([e[1]["value"] for e in entries], tol=DIM_TOL)
+                agree_n = max(len(b[1]) for b in buckets)
+                if len(buckets) == 1:
+                    checks.append({
+                        "axis": "depth",
+                        "views": [v["view"] for v, _ in entries],
+                        "values": {v["view"]: o["value"] for v, o in entries},
+                        "agree": [b[0] for b in buckets if len(b[1]) == agree_n],
+                        "ok": True,
+                        "verdict": "ok",
+                    })
+                else:
+                    new_cands = _emit_group_conflict(
+                        "depth", "宽相等（总深不一致）", "总深", entries,
+                        fuzzy_scene=page_kitchen_fuzzy
+                    )
+                    grp_verdict = (
+                        "mismatch" if any(c["verdict"] == "mismatch" for c in new_cands)
+                        else "need_confirm"
+                    )
+                    checks.append({
+                        "axis": "depth",
+                        "views": [v["view"] for v, _ in entries],
+                        "values": {v["view"]: o["value"] for v, o in entries},
+                        "agree": [b[0] for b in buckets if len(b[1]) == agree_n],
+                        "ok": False,
+                        "verdict": grp_verdict,
+                    })
+                    candidates.extend(new_cands)
+
+    if any(c.get("verdict") == "mismatch" for c in candidates):
+        page_verdict = "mismatch"
+    elif candidates:
+        page_verdict = "need_confirm"
+    else:
+        page_verdict = "ok"
 
     return {
         "page": page_no,
-        "conclusion": "candidate",
-        "note": ("机检候选：标注按几何间隙聚类成视图，总体尺寸按覆盖率(>=60%)选，"
-                 "只比对投影对齐（长对正/高平齐）的视图；仅作提示，不直接作为红线依据"),
+        "conclusion": "r17",
+        "verdict": page_verdict,
+        "note": ("R17 三视图总体尺寸核对：按几何聚类绑定视图类型与面号，隔离附件小件，"
+                 "执行单页长对正/高平齐/宽相等三轴核对（容差 ±2.0mm）并识别工艺口径差"),
         "ok": not candidates,
-        "tolerance": _VIEW_DIM_TOL,
+        "tolerance": DIM_TOL,
         "views": views,
         "checks": checks,
         "conflicts": candidates,     # 兼容旧字段名
@@ -1592,10 +2114,12 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
 
 
 def _apply_template_overrides(template, merged, record_effect):
-    """对 template（R9）应用局部口径覆盖，严格保留双轨原值，严禁放行 frame_state=='none'。
+    """对 template（R9 / A1.max_frame_scale）应用局部口径覆盖，严格保留双轨原值。
 
-    v2.4.1 起 R14 正式停用，frame_state 为 'new' 或经 R9 放行为 'allowed' 时 verdict 固定为 'ok'，
-    不再执行 R14 覆盖逻辑、不产生 R14 applied_effects。
+    底线约束：
+      - frame_state == 'none'（无图框块）严禁放行 R9 或放宽 A1.max_frame_scale；
+      - A1.max_frame_scale 绝不放宽非等比缩放（non_uniform_scale_pages）；
+      - 仅在确实放行了原本超限的页时记录 A1 applied_effects。
     """
     if not isinstance(template, dict) or not merged:
         return
@@ -1609,7 +2133,7 @@ def _apply_template_overrides(template, merged, record_effect):
     allow_blocks = merged.get("R9.allow_frame_blocks") or []
     allowed_map = {e["value"]: e["override_id"] for e in allow_blocks}
 
-    used_oids = []
+    used_oids = list(template.get("override_ids") or [])
 
     # R9：放行指定旧图框块
     if raw_frame_state == "old" and allowed_map:
@@ -1637,6 +2161,51 @@ def _apply_template_overrides(template, merged, record_effect):
                     "raw": raw_frame_state,
                     "effective": "allowed",
                     "detail": "放行旧图框块：%s" % "、".join(matched_blocks),
+                })
+
+    # A1.max_frame_scale：放宽图框块插入缩放上限（[30.0, 60.0]，不放宽非等比缩放或无图框块）
+    a1_scalar = (merged.get("scalars") or {}).get("A1.max_frame_scale")
+    if isinstance(a1_scalar, dict) and a1_scalar.get("value") is not None:
+        new_limit = float(a1_scalar["value"])
+        a1_oid = str(a1_scalar.get("override_id") or "")
+        raw_limit = float(template.get("scale_limit", MAX_FRAME_SCALE))
+        tol = float(template.get("scale_tolerance", FRAME_SCALE_TOL))
+        frame_scales = template.get("frame_scales") or []
+        raw_exceeded = list(template.get("scale_exceeded_pages") or [])
+        raw_scale_ok = bool(template.get("scale_ok", True))
+        if raw_exceeded and frame_scales:
+            new_exceeded = sorted({
+                int(fs["page"]) for fs in frame_scales
+                if float(fs.get("scale", 0.0)) > new_limit + tol
+            })
+            released_pages = [p for p in raw_exceeded if p not in new_exceeded]
+            if released_pages:
+                template["raw_scale_limit"] = raw_limit
+                template["raw_scale_exceeded_pages"] = raw_exceeded
+                template["raw_scale_ok"] = raw_scale_ok
+                template["scale_limit"] = new_limit
+                for fs in frame_scales:
+                    fs_ok = float(fs.get("scale", 0.0)) <= new_limit + tol
+                    if fs_ok != fs.get("ok"):
+                        fs["raw_ok"] = fs.get("ok")
+                    fs["ok"] = fs_ok
+                template["scale_exceeded_pages"] = new_exceeded
+                template["scale_ok"] = not new_exceeded
+                template["scale_overridden"] = True
+                template["scale_override_id"] = a1_oid
+                if a1_oid and a1_oid not in used_oids:
+                    used_oids.append(a1_oid)
+                if used_oids:
+                    template["overridden"] = True
+                    template["override_ids"] = used_oids
+                record_effect(a1_oid, {
+                    "clause": "A1",
+                    "target": "template.scale_limit",
+                    "raw": raw_limit,
+                    "effective": new_limit,
+                    "pages": released_pages,
+                    "detail": "图框缩放上限由 %.1f× 放宽至 %.1f×，放行第%s页"
+                              % (raw_limit, new_limit, _page_ranges(released_pages)),
                 })
 
 
@@ -1968,20 +2537,27 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
                 box = [round(b.extmin.x), round(b.extmin.y), round(b.extmax.x), round(b.extmax.y)]
             except Exception:
                 box = None
-            frames.append({"block": ins.dxf.name, "bbox": box,
-                           "attribs": {a.dxf.tag: a.dxf.text for a in ins.attribs}})
+            try:
+                xs, ys = float(ins.dxf.get("xscale", 1.0)), float(ins.dxf.get("yscale", 1.0))
+            except Exception:
+                xs, ys = 1.0, 1.0
+            rec = {
+                "block": ins.dxf.name,
+                "bbox": box,
+                "attribs": {a.dxf.tag: a.dxf.text for a in ins.attribs},
+                "xscale": round(xs, 6),
+                "yscale": round(ys, 6),
+                "scale": round(max(xs, ys), 6),
+            }
+            if box:
+                cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+                rec["page"] = page_of({"x": cx, "y": cy})
+            frames.append(rec)
 
-    # 模板与图框（v2.4.1 口径：只审核图框块名「泛微图框-2026新」；R14 模板版本标记已正式停用）
+    # 图框块名判定（R9：只判断图框块名为「泛微图框-2026新」）
     #   · frame_state: "new" 仅认「泛微图框-2026新」，经 overrides R9 放行则为 "allowed"，均判 verdict="ok"
-    #   · "old" / "none" 命中 R9；version_markers / version 仅作纯参考字段，不改变 verdict
+    #   · "old" / "none" 命中 R9
     frame_blocks = sorted({f["block"] for f in frames})
-    tpl_marks = sorted({
-        m.group(1)
-        for it in items
-        for m in [TPL_VERSION_RE.search(it.get("t") or "")]
-        if m
-    })
-    tpl_best = max(tpl_marks, key=_ver_key) if tpl_marks else None
     if not frame_blocks:
         tpl_frame = "none"
     elif NEW_FRAME_BLOCK in frame_blocks:
@@ -1999,13 +2575,45 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         "new_frame_block": NEW_FRAME_BLOCK,
         "using_new_frame": tpl_frame == "new",
         "frame_state": tpl_frame,
-        "version_markers": tpl_marks,
-        "version": tpl_best,
-        "required_version": REQUIRED_TPL_VERSION,
         "verdict": tpl_verdict,
-        "rule": "R9：图框块须为 %s（R14 模板版本标记已于 v2.4.1 停用，不再依版本标记判红线）"
-                % NEW_FRAME_BLOCK,
+        "rule": "R9：只判断图框块名为「%s」" % NEW_FRAME_BLOCK,
     }
+
+    # A1 图框插入缩放判定（可以小，不能大）：按页收集图框 INSERT 的缩放倍数。
+    # 非等比缩放单独记入 non_uniform_scale_pages，且不进 scale_exceeded_pages
+    # —— A1.max_frame_scale 特批只放宽等比放大的上限，绝不放宽非等比缩放。
+    frame_scales = []
+    scale_exceeded_pages, non_uniform_scale_pages = [], []
+    for fr in frames:
+        pno = fr.get("page")
+        if not isinstance(pno, int) or pno < 1:
+            continue
+        xs, ys = fr.get("xscale"), fr.get("yscale")
+        if xs is None or ys is None:
+            continue
+        sc = float(fr.get("scale") or max(xs, ys))
+        uniform = math.isclose(xs, ys, abs_tol=FRAME_SCALE_TOL)
+        frame_scales.append({
+            "page": pno,
+            "scale": sc,
+            "xscale": xs,
+            "yscale": ys,
+            "ok": bool(uniform and sc <= MAX_FRAME_SCALE + FRAME_SCALE_TOL),
+        })
+        if not uniform:
+            non_uniform_scale_pages.append(pno)
+        elif sc > MAX_FRAME_SCALE + FRAME_SCALE_TOL:
+            scale_exceeded_pages.append(pno)
+    scale_exceeded_pages = sorted(set(scale_exceeded_pages))
+    non_uniform_scale_pages = sorted(set(non_uniform_scale_pages))
+    template.update({
+        "scale_limit": MAX_FRAME_SCALE,
+        "scale_tolerance": FRAME_SCALE_TOL,
+        "frame_scales": frame_scales,
+        "scale_exceeded_pages": scale_exceeded_pages,
+        "scale_ok": not scale_exceeded_pages,
+        "non_uniform_scale_pages": non_uniform_scale_pages,
+    })
 
     # 图框文字标记：提前打标供信息栏/非审核区隔离与下游模块复用
     # 三类都算图框文字：图框块内文字 / 块属性（页码、图纸名称）/ 图框类图层上的文字
