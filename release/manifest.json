@@ -1,8 +1,11 @@
 {
   "name": "dwg-audit",
-  "version": "2.4.1",
-  "updated": "2026-12-15",
-  "package_url": "https://github.com/lxj5820/dwg-audit/releases/download/v2.4.1/dwg-audit-2.4.1.zip",
-  "sha256": "320ff7b42ea7cdd6dd5b2b7261d744e6ec4adb6c89829255010a34b1c2d83ba6",
-  "changelog_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/CHANGELOG.md"
+  "version": "2.5.0",
+  "updated": "2026-12-16",
+  "package_url": "https://github.com/lxj5820/dwg-audit/releases/download/v2.5.0/dwg-audit-2.5.0.zip",
+  "sha256": "7ba1aa8dab228b476ddf76da244ad2f1fa2a7c4784fc43dcaf86bb11298a0dfd",
+  "changelog_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/CHANGELOG.md",
+  "bundle": {
+    "kind": "full"
+  }
 }
