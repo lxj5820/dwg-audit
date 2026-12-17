@@ -428,12 +428,28 @@ def render_location_schematic(page_idx, page_box, boxes):
             bx0, bx1 = bx1, bx0
         if by1 < by0:
             by0, by1 = by1, by0
-        bw = max(10.0, bx1 - bx0)
-        bh = max(10.0, by1 - by0)
-        if bx0 + bw > W:
-            bx0 = max(0.0, W - bw)
-        if by0 + bh > H:
-            by0 = max(0.0, H - bh)
+        # 最小可见尺寸围绕中心对称扩展：框再小也保持中心对准问题位置，
+        # 不能从角点单向撑大（窄框会因此偏移 >0.5，导致定位断言失败）。
+        bw = bx1 - bx0
+        bh = by1 - by0
+        if bw < 10.0:
+            cx = (bx0 + bx1) / 2.0
+            bw = 10.0
+            bx0, bx1 = cx - bw / 2.0, cx + bw / 2.0
+        if bh < 10.0:
+            cy = (by0 + by1) / 2.0
+            bh = 10.0
+            by0, by1 = cy - bh / 2.0, cy + bh / 2.0
+        # 越界时整体平移（保持中心相对位置），不再只改单一角点。
+        if bx1 > W:
+            bx0 -= bx1 - W
+            bx1 = W
+        if by1 > H:
+            by0 -= by1 - H
+            by1 = H
+        bx0 = max(0.0, bx0)
+        by0 = max(0.0, by0)
+        bw, bh = bx1 - bx0, by1 - by0
         sev = str(box.get("sev") or "一般")
         color = _SEV_COLOR.get(sev, "#38bdf8")
         no = box.get("no") or (i + 1)

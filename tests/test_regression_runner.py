@@ -95,8 +95,10 @@ def main():
     if os.path.isfile(wa):
         cp = run_ps1(["-Python", wa])
         check(cp.returncode == 1, "WindowsApps 占位符：exit 1", cp.returncode)
-        # powershell.exe 管道输出为 GBK 编码
-        check(b"[no-python]" in cp.stdout and "占位符".encode("gbk") in cp.stdout,
+        # PowerShell 管道输出编码随宿主变化：本机 powershell 多为 GBK，CI(pwsh) 为 UTF-8，两种都接受
+        enc_ok = ("占位符".encode("gbk") in cp.stdout
+                  or "占位符".encode("utf-8") in cp.stdout)
+        check(b"[no-python]" in cp.stdout and enc_ok,
               "WindowsApps 占位符：[no-python] + 占位符提示", cp.stdout[-400:])
     else:
         check(True, "WindowsApps 占位符：本机不存在，跳过（记通过）")

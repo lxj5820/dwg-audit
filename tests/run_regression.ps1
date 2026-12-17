@@ -9,7 +9,7 @@
 #   - 强制 PYTHONUTF8=1：用例输出含中文，GBK 控制台会 UnicodeEncodeError 假失败；
 #   - 任一用例文件非 0 退出码 → 整体退出 1，可直接接 CI / 计划任务；
 #   - 解释器优先级：-Python 参数 > 环境变量 DWG_AUDIT_PYTHON > 自动探测；
-#   - 自动探测顺序：PATH 上的 py/python/python3（-All 展开，逐个跳过
+#   - 自动探测顺序：PATH 上的 python/py/python3（-All 展开，逐个跳过
 #     %LOCALAPPDATA%\Microsoft\WindowsApps 应用别名占位符）> 注册表 Python 安装记录
 #     （HKCU/HKLM，不写入只读取）> 常见安装目录（含 %USERPROFILE%\.workbuddy）；
 #     每个候选都用 `python -c "import sys"` 实测可用才采用，全部失败 → 打印
@@ -67,7 +67,7 @@ else {
 
 $resolved = $null
 if ($sourceTag -eq "auto") {
-    $candidates = @("py", "python", "python3")
+    $candidates = @("python", "py", "python3")
     # 注册表安装记录（python.org / Store 安装都会写；只读不写）
     foreach ($hk in @("HKCU:\Software\Python\PythonCore",
                       "HKLM:\Software\Python\PythonCore",

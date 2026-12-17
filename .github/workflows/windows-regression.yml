@@ -18,8 +18,8 @@ jobs:
           python-version: "3.13"
           cache: pip
 
-      - name: 安装依赖（版本约束见 requirements.txt）
-        run: pip install -r requirements.txt
+      - name: 安装依赖（含可选 matplotlib，test_regression 视觉校验需要）
+        run: pip install -r requirements.txt matplotlib
 
       - name: 全量回归（PYTHONUTF8=1，失败即红）
         shell: pwsh
