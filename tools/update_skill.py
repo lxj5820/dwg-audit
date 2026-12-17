@@ -8,7 +8,18 @@
 
 环境变量 DWG_AUDIT_MANIFEST_URL 可覆盖本地 manifest.json 中的云端清单地址。
 环境变量 DWG_AUDIT_NO_AUTO_UPDATE=1 可彻底关闭 --auto 自动更新。
+环境变量 DWG_AUDIT_UPDATE_PUBKEY 可提供可信公钥（hex/base64/密钥 JSON 文件路径）。
 也可显式传 --manifest-url（支持 http/https/file:// 或本地路径，便于离线演练）。
+
+安全策略（详见 docs/UPDATE_SECURITY.md）：
+  · 资源上限：清单/安装包字节上限、下载+解压总时长、压缩包条目数、单文件与总解压上限、
+    目标盘余量下限，可在本地 manifest.json 的 update.limits 覆盖；任何一项超限都直接失败，
+    下载与解压只发生在临时文件/临时目录里，失败不会破坏现有安装。
+  · 清单验签：默认 update.verify=required，本地固定公钥（update.public_key / --pubkey /
+    DWG_AUDIT_UPDATE_PUBKEY）后必须验签通过才允许覆盖安装；缺少可信材料时自动更新直接拒绝
+    （skipped_error），手动更新需显式 --allow-unverified，且结果如实标注 signature=unverified。
+  · 防版本回退：安装目录同级的 <安装名>.update-state.json 记录历史最高版本，
+    云端版本低于它时拒绝覆盖，除非显式 --allow-downgrade。
 
 云端 manifest.json 约定：
 {
@@ -17,7 +28,8 @@
   "updated": "2026-11-19",
   "package_url": "https://example.com/dwg-audit/dwg-audit-1.2.1.zip",
   "sha256": "<zip 的 SHA256>",
-  "changelog_url": "https://example.com/dwg-audit/CHANGELOG.md"
+  "changelog_url": "https://example.com/dwg-audit/CHANGELOG.md",
+  "signature": {"alg": "ed25519", "key_id": "<公钥前 16 位 hex>", "value": "<base64 签名>"}
 }
 """
 
@@ -32,12 +44,19 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+try:
+    import manifest_crypto as mc
+except ImportError:                      # 作为模块被别处导入时兜底
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import manifest_crypto as mc
 
 SKILL_NAME = "dwg-audit"
 ROOT_PREFIX = SKILL_NAME + "/"
@@ -48,6 +67,33 @@ DEFAULT_TIMEOUT = 30
 AUTO_CHECK_TIMEOUT = 10
 AUTO_DOWNLOAD_TIMEOUT = 120
 ENV_NO_AUTO_UPDATE = "DWG_AUDIT_NO_AUTO_UPDATE"
+ENV_PUBKEY = "DWG_AUDIT_UPDATE_PUBKEY"
+
+# ── 资源上限（可被本地 manifest.json 的 update.limits 覆盖，必须为正整数）──
+DEFAULT_LIMITS: Dict[str, int] = {
+    "max_manifest_bytes": 1 * 1024 * 1024,            # 云端清单下载上限 1 MiB
+    "max_package_bytes": 768 * 1024 * 1024,           # 安装包下载字节上限 768 MiB
+    "max_total_seconds": 900,                         # 单次更新总时长（下载+校验+解压）
+    "auto_max_total_seconds": 300,                    # --auto 总时长上限，防止开工前卡住
+    "max_zip_entries": 100000,                        # 压缩包条目数上限
+    "max_member_bytes": 512 * 1024 * 1024,            # 单个文件解压上限 512 MiB
+    "max_uncompressed_bytes": 4 * 1024 * 1024 * 1024, # 解压后总大小上限 4 GiB
+    "min_free_bytes": 512 * 1024 * 1024,              # 目标盘额外余量下限 512 MiB
+}
+LIMIT_KEYS = tuple(DEFAULT_LIMITS)
+
+# ── 云端清单验签策略（本地 manifest.json 的 update.verify）──
+VERIFY_REQUIRED = "required"                  # 默认：必须验签通过才允许覆盖安装
+VERIFY_ALLOW_UNVERIFIED = "allow-unverified"  # 显式过渡开关：允许未验签，但结果如实标注
+MIGRATION_HINT = (
+    "缺少可信公钥，无法验证云端清单。迁移方式（三选一）："
+    "1) 把发布方公布的公钥写进本地 manifest.json 的 update.public_key（或用 --pubkey 指定公钥文件）；"
+    "2) 本次显式加 --allow-unverified 手动升级一次，升级后的包内 manifest.json 若已带公钥即自动完成固定；"
+    "3) 在 manifest.json 里临时设 update.verify=\"allow-unverified\" 过渡。"
+    "自动更新在缺少可信材料时不会静默覆盖安装。"
+)
+UNVERIFIED_WARNING = ("警告：本次更新未验签（%s）。已按显式策略放行，"
+                      "请尽快固定发布方公钥以恢复自动验签。")
 
 
 class UpdateError(Exception):
@@ -165,22 +211,126 @@ def is_placeholder_url(url: str) -> bool:
     return PLACEHOLDER_HOST in raw.lower()
 
 
-def fetch_bytes(url: str, timeout: int) -> Tuple[bytes, str]:
+def resolve_limits(local: Dict[str, Any]) -> Dict[str, int]:
+    """合并代码默认上限与本地 manifest.json 的 update.limits（只认已知键，必须为正整数）。"""
+    update_cfg = local.get("update") if isinstance(local.get("update"), dict) else {}
+    raw = update_cfg.get("limits") if isinstance(update_cfg.get("limits"), dict) else {}
+    limits: Dict[str, int] = {}
+    for key in LIMIT_KEYS:
+        value = raw.get(key, DEFAULT_LIMITS[key])
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            raise UpdateError("update.limits.%s 必须是整数：%r" % (key, value)) from None
+        if value <= 0:
+            raise UpdateError("update.limits.%s 必须为正整数：%r" % (key, value))
+        limits[key] = value
+    return limits
+
+
+def new_deadline(limits: Dict[str, int], auto: bool = False) -> float:
+    """整体截止时间：下载、校验、解压共用一个预算，到点即失败。"""
+    seconds = limits["auto_max_total_seconds"] if auto else limits["max_total_seconds"]
+    return time.monotonic() + seconds
+
+
+def check_deadline(deadline: Optional[float], what: str) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise UpdateError("更新超时：%s 已超过总时长上限，已中止且不改动安装" % what)
+
+
+def _socket_timeout(timeout: int, deadline: Optional[float]) -> float:
+    """单次读超时不超过剩余总预算，避免卡死在最后一次读上。"""
+    if deadline is None:
+        return timeout
+    remaining = deadline - time.monotonic()
+    return max(1.0, min(float(timeout), remaining))
+
+
+def _open_response(url: str, timeout: float):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "dwg-audit-updater/1.2"},
+    )
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _declared_length(resp) -> int:
+    try:
+        return int(resp.headers.get("Content-Length") or -1)
+    except (TypeError, ValueError):
+        return -1
+
+
+def fetch_bytes(url: str, timeout: int, max_bytes: Optional[int] = None,
+                deadline: Optional[float] = None) -> Tuple[bytes, str]:
+    """下载到内存（用于云端清单），分块读取并强制字节上限与整体截止时间。"""
     url = normalize_url(url)
     if is_placeholder_url(url):
         raise UpdateError("下载地址仍是占位地址（%s），请先替换成真实 HTTPS 地址" % url)
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https", "file"):
         raise UpdateError("不支持的 URL 协议：%s" % (parsed.scheme or "空"))
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "dwg-audit-updater/1.2"},
-    )
+    limit = DEFAULT_LIMITS["max_manifest_bytes"] if max_bytes is None else int(max_bytes)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read(), resp.geturl()
+        with _open_response(url, _socket_timeout(timeout, deadline)) as resp:
+            final_url = resp.geturl()
+            check_deadline(deadline, "下载 %s" % url)
+            declared = _declared_length(resp)
+            if declared > limit:
+                raise UpdateError("下载内容超过字节上限（声明 %d 字节 > 上限 %d 字节）"
+                                  % (declared, limit))
+            buf = bytearray()
+            while True:
+                check_deadline(deadline, "下载 %s" % url)
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > limit:
+                    raise UpdateError("下载内容超过字节上限（已收 %d 字节 > 上限 %d 字节）"
+                                      % (len(buf), limit))
+            return bytes(buf), final_url
+    except UpdateError:
+        raise
     except Exception as exc:
         raise UpdateError("下载失败：%s（%s）" % (url, exc)) from exc
+
+
+def download_to_file(url: str, dest: Path, timeout: int, max_bytes: int,
+                     deadline: Optional[float] = None) -> Tuple[str, int]:
+    """流式下载安装包到临时文件：不整包进内存，超字节/超时立即失败（调用方负责清理半成品）。"""
+    url = normalize_url(url)
+    if is_placeholder_url(url):
+        raise UpdateError("下载地址仍是占位地址（%s），请先替换成真实 HTTPS 地址" % url)
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https", "file"):
+        raise UpdateError("不支持的 URL 协议：%s" % (parsed.scheme or "空"))
+    written = 0
+    try:
+        with _open_response(url, _socket_timeout(timeout, deadline)) as resp:
+            final_url = resp.geturl()
+            check_deadline(deadline, "下载 %s" % url)
+            declared = _declared_length(resp)
+            if declared > max_bytes:
+                raise UpdateError("安装包超过字节上限（声明 %d 字节 > 上限 %d 字节）"
+                                  % (declared, max_bytes))
+            with open(dest, "wb") as fh:
+                while True:
+                    check_deadline(deadline, "下载 %s" % url)
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise UpdateError("安装包超过字节上限（已收 %d 字节 > 上限 %d 字节）"
+                                          % (written, max_bytes))
+                    fh.write(chunk)
+    except UpdateError:
+        raise
+    except Exception as exc:
+        raise UpdateError("下载失败：%s（%s）" % (url, exc)) from exc
+    return final_url, written
 
 
 def resolve_reference(base_url: str, reference: str) -> str:
@@ -196,13 +346,19 @@ def resolve_reference(base_url: str, reference: str) -> str:
     return urllib.parse.urljoin(base_url, reference)
 
 
-def parse_remote_manifest(data: bytes) -> Dict[str, Any]:
+def decode_manifest(data: bytes) -> Dict[str, Any]:
+    """只做解码与顶层类型检查，不改写任何字段（验签必须用这份原始对象）。"""
     try:
         obj = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise UpdateError("云端 manifest 不是合法 UTF-8 JSON：%s" % exc) from exc
     if not isinstance(obj, dict):
         raise UpdateError("云端 manifest 顶层必须是对象")
+    return obj
+
+
+def parse_remote_manifest(data: bytes) -> Dict[str, Any]:
+    obj = decode_manifest(data)
     name = obj.get("name")
     if name and name != SKILL_NAME:
         raise UpdateError("云端清单 name=%r，与本地 skill=%r 不一致" % (name, SKILL_NAME))
@@ -214,6 +370,21 @@ def parse_remote_manifest(data: bytes) -> Dict[str, Any]:
     sha = obj.get("sha256") or obj.get("package_sha256")
     obj["sha256"] = str(sha).strip().lower() if sha else ""
     return obj
+
+
+def verify_then_parse(data: bytes, args: argparse.Namespace, local: Dict[str, Any],
+                      strict: bool = True) -> Tuple[Dict[str, Any], Dict[str, Any], str, str]:
+    """先按**原始字节**验签，再做字段规范化。
+
+    顺序不能反：parse_remote_manifest 会补写 sha256 等字段，先解析会改变签名覆盖的内容。
+    返回 (规范化后的清单, 验签结果, 公钥来源, 验签策略)。
+    """
+    raw = decode_manifest(data)
+    key, key_source = trusted_public_key(args, local)
+    mode = verify_policy(args, local)
+    sig_info = verify_remote_manifest(raw, key, mode, strict=strict)
+    remote = parse_remote_manifest(data)
+    return remote, sig_info, key_source, mode
 
 
 def sha256_file(path: Path) -> str:
@@ -228,12 +399,25 @@ def safe_member_name(name: str) -> str:
     return name.replace("\\", "/")
 
 
-def validate_zip(zip_path: Path) -> None:
+def validate_zip(zip_path: Path, limits: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    """校验布局与成员安全，同时强制条目数/单文件/总解压上限，返回体积摘要。"""
+    lim = limits or DEFAULT_LIMITS
     try:
         with zipfile.ZipFile(zip_path) as zf:
             infos = zf.infolist()
             if not infos:
                 raise UpdateError("安装包为空：%s" % zip_path)
+            if len(infos) > lim["max_zip_entries"]:
+                raise UpdateError("安装包条目数超过上限（%d > %d），拒绝解压"
+                                  % (len(infos), lim["max_zip_entries"]))
+            total_uncompressed = sum(int(i.file_size) for i in infos)
+            if total_uncompressed > lim["max_uncompressed_bytes"]:
+                raise UpdateError("安装包解压后总大小超过上限（%d > %d 字节），拒绝解压"
+                                  % (total_uncompressed, lim["max_uncompressed_bytes"]))
+            for info in infos:
+                if not info.is_dir() and info.file_size > lim["max_member_bytes"]:
+                    raise UpdateError("安装包内单文件超过上限：%s（%d > %d 字节）"
+                                      % (info.filename, info.file_size, lim["max_member_bytes"]))
             names = [safe_member_name(i.filename) for i in infos if not i.is_dir()]
             # 布局自动识别：裸根（SKILL.md 在第一层）或包装（dwg-audit/ 下一层）
             wrapped = any(n.startswith(ROOT_PREFIX) for n in names)
@@ -262,22 +446,67 @@ def validate_zip(zip_path: Path) -> None:
             if not found_skill_md:
                 raise UpdateError("安装包缺少 SKILL.md（%s）"
                                   % ("应为 %sSKILL.md" % ROOT_PREFIX if wrapped else "应位于 zip 第一层"))
+            return {"entries": len(infos), "files": len(names),
+                    "total_uncompressed": total_uncompressed, "wrapped": wrapped}
     except zipfile.BadZipFile as exc:
         raise UpdateError("安装包不是合法 zip：%s" % exc) from exc
 
 
-def extract_zip(zip_path: Path, parent: Path) -> Tuple[Path, Path]:
+def extract_zip(zip_path: Path, parent: Path, limits: Optional[Dict[str, int]] = None,
+                deadline: Optional[float] = None) -> Tuple[Path, Path]:
+    """受控解压：逐条目写入并累计实际字节数，超条目/单文件/总量/时长立即失败并清场。"""
+    lim = limits or DEFAULT_LIMITS
     stage = Path(tempfile.mkdtemp(prefix=".dwg-audit-stage-", dir=str(parent)))
     try:
         with zipfile.ZipFile(zip_path) as zf:
+            infos = zf.infolist()
+            if len(infos) > lim["max_zip_entries"]:
+                raise UpdateError("安装包条目数超过上限（%d > %d），拒绝解压"
+                                  % (len(infos), lim["max_zip_entries"]))
             wrapped = any(safe_member_name(i.filename).startswith(ROOT_PREFIX)
-                          for i in zf.infolist() if not i.is_dir())
-            if wrapped:
-                zf.extractall(str(stage))
-            else:
-                dest = stage / SKILL_NAME
-                dest.mkdir(parents=True, exist_ok=True)
-                zf.extractall(str(dest))
+                          for i in infos if not i.is_dir())
+            dest_root = stage if wrapped else stage / SKILL_NAME
+            if not wrapped:
+                dest_root.mkdir(parents=True, exist_ok=True)
+            total_written = 0
+            for info in infos:
+                check_deadline(deadline, "解压 %s" % zip_path.name)
+                name = safe_member_name(info.filename)
+                if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+                    raise UpdateError("安装包含绝对路径成员：%s" % info.filename)
+                parts = [p for p in name.split("/") if p not in ("", ".")]
+                if ".." in parts:
+                    raise UpdateError("安装包含路径穿越成员：%s" % info.filename)
+                if getattr(info, "is_symlink", lambda: False)() or stat.S_ISLNK(info.external_attr >> 16):
+                    raise UpdateError("安装包含符号链接成员：%s" % info.filename)
+                if not parts:
+                    raise UpdateError("安装包含空名成员：%s" % info.filename)
+                if info.is_dir():
+                    dest_root.joinpath(*parts).mkdir(parents=True, exist_ok=True)
+                    continue
+                if wrapped and not name.startswith(ROOT_PREFIX):
+                    raise UpdateError("安装包根目录必须是 %s/，发现：%s" % (SKILL_NAME, info.filename))
+                if info.file_size > lim["max_member_bytes"]:
+                    raise UpdateError("安装包内单文件超过上限：%s（%d > %d 字节）"
+                                      % (info.filename, info.file_size, lim["max_member_bytes"]))
+                target = dest_root.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                written = 0
+                with zf.open(info) as src, open(target, "wb") as out:
+                    while True:
+                        check_deadline(deadline, "解压 %s" % zip_path.name)
+                        chunk = src.read(128 * 1024)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        total_written += len(chunk)
+                        if written > lim["max_member_bytes"]:
+                            raise UpdateError("解压内容超过单文件上限：%s（%d > %d 字节）"
+                                              % (info.filename, written, lim["max_member_bytes"]))
+                        if total_written > lim["max_uncompressed_bytes"]:
+                            raise UpdateError("解压总大小超过上限（%d > %d 字节）"
+                                              % (total_written, lim["max_uncompressed_bytes"]))
+                        out.write(chunk)
         extracted = stage / SKILL_NAME
         if not extracted.is_dir():
             raise UpdateError("解压后未找到目录：%s" % extracted)
@@ -285,6 +514,18 @@ def extract_zip(zip_path: Path, parent: Path) -> Tuple[Path, Path]:
     except Exception:
         shutil.rmtree(stage, ignore_errors=True)
         raise
+
+
+def ensure_disk_space(parent: Path, extra_bytes: int, limits: Dict[str, int]) -> None:
+    """解压/备份前确认目标盘余量：本次解压量 + 现有安装体积 + 额外余量下限。"""
+    try:
+        free = shutil.disk_usage(str(parent)).free
+    except OSError as exc:
+        raise UpdateError("无法读取目标盘余量：%s" % exc) from exc
+    need = int(extra_bytes) + int(limits["min_free_bytes"])
+    if free < need:
+        raise UpdateError("磁盘空间不足：本次更新至少需要 %.1f MB 可用余量，当前仅 %.1f MB，"
+                          "已中止且不改动安装" % (need / 1048576.0, free / 1048576.0))
 
 
 def unique_path(path: Path) -> Path:
@@ -475,17 +716,180 @@ def choose_manifest_url(args: argparse.Namespace, local: Dict[str, Any]) -> str:
     return url
 
 
+# ── 可信公钥与清单验签 ─────────────────────────────────────
+def _as_key_text(value: Any) -> str:
+    """把配置值当成密钥文本：是已存在文件就读文件，否则按裸公钥文本处理。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    path = Path(text).expanduser()
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return text
+
+
+def trusted_public_key(args: argparse.Namespace,
+                       local: Dict[str, Any]) -> Tuple[Optional[bytes], str]:
+    """按优先级取可信公钥：--pubkey > 环境变量 > 本地 manifest.json update.public_key。"""
+    sources = [
+        ("--pubkey", getattr(args, "pubkey", None)),
+        (ENV_PUBKEY, os.environ.get(ENV_PUBKEY)),
+        ("manifest.json update.public_key",
+         (local.get("update") or {}).get("public_key") if isinstance(local.get("update"), dict) else None),
+    ]
+    for source, value in sources:
+        text = _as_key_text(value)
+        if not text:
+            continue
+        try:
+            return mc.parse_public_key(text), source
+        except ValueError as exc:
+            raise UpdateError("可信公钥无法解析（来源 %s）：%s" % (source, exc)) from exc
+    return None, ""
+
+
+def verify_policy(args: argparse.Namespace, local: Dict[str, Any]) -> str:
+    """验签策略：默认 required；allow-unverified 只能显式配置或显式传参。"""
+    if getattr(args, "allow_unverified", False):
+        return VERIFY_ALLOW_UNVERIFIED
+    update_cfg = local.get("update") if isinstance(local.get("update"), dict) else {}
+    mode = str(update_cfg.get("verify") or VERIFY_REQUIRED).strip().lower()
+    if mode not in (VERIFY_REQUIRED, VERIFY_ALLOW_UNVERIFIED):
+        raise UpdateError("update.verify 只支持 %s / %s，收到 %r"
+                          % (VERIFY_REQUIRED, VERIFY_ALLOW_UNVERIFIED, mode))
+    return mode
+
+
+def _verify_remote_manifest(remote: Dict[str, Any], key: Optional[bytes],
+                            mode: str) -> Dict[str, Any]:
+    """验签核心：返回 status=verified/unverified/invalid/blocked，不抛异常。"""
+    info: Dict[str, Any] = {"policy": mode, "key_id": "", "reason": "", "detail": ""}
+    if key is None:
+        if mode == VERIFY_REQUIRED:
+            info.update(status="blocked", reason="no_trusted_key", detail="更新清单无法验签：" + MIGRATION_HINT)
+        else:
+            info.update(status="unverified", reason="no_trusted_key",
+                        detail="本地未固定可信公钥，按 allow-unverified 放行（未验签）")
+        return info
+    info["key_id"] = mc.key_id(key)
+    sig = remote.get("signature")
+    if not isinstance(sig, dict) or not sig.get("value"):
+        if mode == VERIFY_REQUIRED:
+            info.update(status="blocked", reason="manifest_unsigned",
+                        detail="云端清单缺少签名，拒绝在未验签的情况下覆盖安装。" + MIGRATION_HINT)
+        else:
+            info.update(status="unverified", reason="manifest_unsigned",
+                        detail="云端清单未签名，按 allow-unverified 放行（未验签）")
+        return info
+    if str(sig.get("alg") or "").strip().lower() != mc.ALG:
+        reason = "unsupported_alg"
+        detail = "清单签名算法不受支持：%r" % sig.get("alg")
+        if mode == VERIFY_REQUIRED:
+            info.update(status="blocked", reason=reason, detail=detail)
+        else:
+            info.update(status="unverified", reason=reason, detail=detail)
+        return info
+    ok, reason = mc.verify_manifest(remote, key)
+    if not ok:
+        # 有可信公钥却验不过：一律拒绝，allow-unverified 也不放行（这属于内容被改，不是「没材料」）
+        info.update(status="invalid", reason="verify_failed", detail="清单签名校验失败：" + reason)
+        return info
+    info.update(status="verified", reason="ok", detail="清单签名有效")
+    return info
+
+
+def verify_remote_manifest(remote: Dict[str, Any], key: Optional[bytes], mode: str,
+                           strict: bool = True) -> Dict[str, Any]:
+    """验签入口。strict=True 时 invalid/blocked 抛 UpdateError；--check 用 strict=False 只报告。"""
+    info = _verify_remote_manifest(remote, key, mode)
+    if strict and info["status"] in ("invalid", "blocked"):
+        raise UpdateError(info["detail"])
+    return info
+
+
+# ── 防版本回退：本机记录历史最高版本 ───────────────────────
+def update_state_path(install_dir: Path) -> Path:
+    """状态文件放在安装目录同级（更新替换安装目录时不会被覆盖）。"""
+    return install_dir.parent / ("%s.update-state.json" % install_dir.name)
+
+
+def load_update_state(install_dir: Path) -> Dict[str, Any]:
+    try:
+        data = json.loads(update_state_path(install_dir).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def save_update_state(install_dir: Path, state: Dict[str, Any]) -> None:
+    path = update_state_path(install_dir)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(path))
+
+
+def highest_known_version(install_dir: Path, local_version: str) -> str:
+    """本机已知的最高版本：状态文件与当前安装版本取较大者。"""
+    highest = str(load_update_state(install_dir).get("highest_version") or "").strip()
+    if not highest:
+        return local_version
+    try:
+        return highest if compare_versions(highest, local_version) >= 0 else local_version
+    except UpdateError:
+        return local_version
+
+
+def check_rollback(remote_version: str, install_dir: Path, local_version: str,
+                   allow_downgrade: bool = False) -> str:
+    """云端版本低于本机记录的最高版本时拒绝覆盖（防回滚），返回比较用的最高版本。"""
+    highest = highest_known_version(install_dir, local_version)
+    if compare_versions(remote_version, highest) < 0 and not allow_downgrade:
+        raise UpdateError("防版本回退：云端版本 %s 低于本机记录的最高版本 %s，拒绝降级覆盖"
+                          "（确需降级请显式加 --allow-downgrade）" % (remote_version, highest))
+    return highest
+
+
+def record_installed_version(install_dir: Path, version: str,
+                             signature: str = "", key_id: str = "") -> None:
+    """更新成功后记录最高版本与最近一次验签结果，供后续防回滚判断。"""
+    state = load_update_state(install_dir)
+    highest = version
+    prev = str(state.get("highest_version") or "")
+    if prev:
+        try:
+            if compare_versions(prev, version) > 0:
+                highest = prev
+        except UpdateError:
+            pass
+    save_update_state(install_dir, {
+        "highest_version": highest,
+        "last_installed": version,
+        "last_installed_at": datetime.now().isoformat(timespec="seconds"),
+        "last_signature": signature,
+        "last_key_id": key_id,
+    })
+
+
 def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]) -> Dict[str, Any]:
     local_version = str(local.get("version") or read_local_version(install_dir))
+    limits = resolve_limits(local)
+    deadline = new_deadline(limits, auto=False)
     manifest_url = choose_manifest_url(args, local)
     check_timeout, _ = resolve_timeouts(args, auto=False)
-    data, final_url = fetch_bytes(manifest_url, check_timeout)
-    remote = parse_remote_manifest(data)
+    data, final_url = fetch_bytes(manifest_url, check_timeout,
+                                  max_bytes=limits["max_manifest_bytes"], deadline=deadline)
+    remote, sig_info, key_source, mode = verify_then_parse(data, args, local, strict=False)
     remote_version = str(remote["version"])
     cmp = compare_versions(local_version, remote_version)
     local_kind = local_bundle_kind(local)
     remote_kind = remote_bundle_kind(remote)
     available = needs_update(cmp, local_kind, remote_kind)
+    highest = highest_known_version(install_dir, local_version)
+    rollback_blocked = compare_versions(remote_version, highest) < 0
+    update_allowed = sig_info["status"] in ("verified", "unverified") and not rollback_blocked
     result = {
         "status": "ok",
         "name": SKILL_NAME,
@@ -499,7 +903,21 @@ def do_check(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any])
         "remote_bundle": remote_kind,
         "updated": remote.get("updated"),
         "changelog_url": remote.get("changelog_url"),
+        "signature": sig_info["status"],
+        "signature_policy": mode,
+        "signature_key_id": sig_info.get("key_id") or "",
+        "signature_source": key_source,
+        "update_allowed": update_allowed,
+        "highest_version": highest,
+        "rollback_blocked": rollback_blocked,
     }
+    if not update_allowed:
+        reasons = []
+        if sig_info["status"] in ("invalid", "blocked"):
+            reasons.append(sig_info.get("detail") or "清单验签未通过")
+        if rollback_blocked:
+            reasons.append("云端版本 %s 低于本机记录的最高版本 %s" % (remote_version, highest))
+        result["blocked_reason"] = "；".join(reasons)
     return result
 
 
@@ -508,11 +926,14 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
         raise UpdateError("实际更新需要显式加 --yes（仅检查请用 --check）")
 
     quiet = bool(getattr(args, "quiet", False))
+    limits = resolve_limits(local)
+    deadline = new_deadline(limits, auto=False)
     check_timeout, download_timeout = resolve_timeouts(args, auto=False)
     local_version = str(local.get("version") or read_local_version(install_dir))
     manifest_url = choose_manifest_url(args, local)
-    data, final_url = fetch_bytes(manifest_url, check_timeout)
-    remote = parse_remote_manifest(data)
+    data, final_url = fetch_bytes(manifest_url, check_timeout,
+                                  max_bytes=limits["max_manifest_bytes"], deadline=deadline)
+    remote, sig_info, key_source, mode = verify_then_parse(data, args, local, strict=True)
     remote_version = str(remote["version"])
 
     cmp = compare_versions(local_version, remote_version)
@@ -525,7 +946,14 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
             "remote_version": remote_version,
             "local_bundle": local_kind,
             "remote_bundle": remote_kind,
+            "signature": sig_info["status"],
+            "signature_policy": mode,
         }
+
+    check_rollback(remote_version, install_dir, local_version,
+                   allow_downgrade=bool(getattr(args, "allow_downgrade", False)))
+    if sig_info["status"] != "verified":
+        print(UNVERIFIED_WARNING % (sig_info.get("reason") or "缺少可信材料"), file=sys.stderr)
 
     package_url = resolve_reference(final_url, str(remote["package_url"]))
     expected_sha = remote.get("sha256") or ""
@@ -542,8 +970,8 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
     try:
         if not quiet:
             print("下载安装包：%s" % package_url)
-        payload, _ = fetch_bytes(package_url, download_timeout)
-        zip_path.write_bytes(payload)
+        download_to_file(package_url, zip_path, download_timeout,
+                         limits["max_package_bytes"], deadline=deadline)
 
         if expected_sha:
             actual_sha = sha256_file(zip_path)
@@ -556,11 +984,15 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
             if not quiet:
                 print("警告：云端清单未提供 sha256，当前仅记录实际值 %s" % actual_sha)
 
-        validate_zip(zip_path)
-        stage, extracted = extract_zip(zip_path, parent)
+        summary = validate_zip(zip_path, limits)
+        ensure_disk_space(parent, summary["total_uncompressed"]
+                          + int(dir_size_mb(str(install_dir)) * 1048576), limits)
+        stage, extracted = extract_zip(zip_path, parent, limits, deadline=deadline)
 
         preserve = (local.get("update") or {}).get("preserve") or PRESERVE_DEFAULT
         result = replace_install_dir(install_dir, extracted, remote_version, preserve)
+        record_installed_version(install_dir, remote_version,
+                                 signature=sig_info["status"], key_id=sig_info.get("key_id") or "")
         result.update(
             {
                 "status": "updated",
@@ -570,6 +1002,10 @@ def do_update(args: argparse.Namespace, install_dir: Path, local: Dict[str, Any]
                 "changelog_url": remote.get("changelog_url"),
                 "bundle_from": local_kind,
                 "bundle_to": remote_kind,
+                "signature": sig_info["status"],
+                "signature_policy": mode,
+                "signature_key_id": sig_info.get("key_id") or "",
+                "signature_source": key_source,
             }
         )
         # 更新成功后顺手清掉旧版本目录（备份 / 占用残留），避免 skills/ 越堆越大
@@ -603,7 +1039,8 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
       1. 环境变量 DWG_AUDIT_NO_AUTO_UPDATE=1 → skipped_disabled（不联网、不改文件）
       2. 本地 manifest.json 中 update.auto_update=false → skipped_disabled（不联网、不改文件）
       3. install_dir 含 .git → skipped_git_repo（保护本地开发仓库，不联网、不改文件）
-      4. 云端检查与安全静默升级（强制 SHA256、validate_zip、备份保留与原子替换、回滚、旧目录清理）
+      4. 云端检查与安全静默升级（清单验签、防版本回退、SHA256、资源上限内的下载与解压、
+          备份保留与原子替换、失败回滚、旧目录清理）
       5. 任何异常一律捕获降级 → skipped_error（保持原目录完好、不阻断审图）
     """
     install_dir = Path(install_dir)
@@ -643,14 +1080,17 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
                 "reason": "install_dir contains .git",
             }
 
-        # 护栏 4：安全静默检查与升级
+        # 护栏 4：安全静默检查与升级（清单验签 → 防回滚 → 字节/时长上限下载 → 受控解压 → 原子替换）
         if not local_version:
             local_version = read_local_version(install_dir)
 
+        limits = resolve_limits(local_cfg)
+        deadline = new_deadline(limits, auto=True)
         check_timeout, download_timeout = resolve_timeouts(args, auto=True)
         manifest_url = choose_manifest_url(args, local_cfg)
-        data, final_url = fetch_bytes(manifest_url, check_timeout)
-        remote = parse_remote_manifest(data)
+        data, final_url = fetch_bytes(manifest_url, check_timeout,
+                                      max_bytes=limits["max_manifest_bytes"], deadline=deadline)
+        remote, sig_info, _key_source, mode = verify_then_parse(data, args, local_cfg, strict=True)
         remote_version = str(remote["version"])
 
         cmp = compare_versions(local_version, remote_version)
@@ -663,7 +1103,14 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
                 "remote_version": remote_version,
                 "local_bundle": local_kind,
                 "remote_bundle": remote_kind,
+                "signature": sig_info["status"],
+                "signature_policy": mode,
             }
+
+        # 防版本回退：云端低于本机记录的最高版本一律不覆盖
+        check_rollback(remote_version, install_dir, local_version, allow_downgrade=False)
+        if sig_info["status"] != "verified":
+            print(UNVERIFIED_WARNING % (sig_info.get("reason") or "缺少可信材料"), file=sys.stderr)
 
         # --auto 模式下强制要求 SHA256，绝不允许跳过校验
         expected_sha = remote.get("sha256") or ""
@@ -677,8 +1124,8 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
         zip_path = Path(tmp_name)
         stage: Optional[Path] = None
         try:
-            payload, _ = fetch_bytes(package_url, download_timeout)
-            zip_path.write_bytes(payload)
+            download_to_file(package_url, zip_path, download_timeout,
+                             limits["max_package_bytes"], deadline=deadline)
 
             actual_sha = sha256_file(zip_path)
             if actual_sha != expected_sha:
@@ -686,8 +1133,10 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
                     "SHA256 校验失败：期望 %s，实际 %s" % (expected_sha, actual_sha)
                 )
 
-            validate_zip(zip_path)
-            stage, extracted = extract_zip(zip_path, parent)
+            summary = validate_zip(zip_path, limits)
+            ensure_disk_space(parent, summary["total_uncompressed"]
+                              + int(dir_size_mb(str(install_dir)) * 1048576), limits)
+            stage, extracted = extract_zip(zip_path, parent, limits, deadline=deadline)
 
             # 防环：云端声明 full 的包内 manifest 必须也是 full；lite 包自我声明 full 会造成升级后仍是 lite。
             # 抛错由护栏 5 静默回滚，原目录保持完好。
@@ -699,6 +1148,9 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
 
             preserve = update_cfg.get("preserve") or PRESERVE_DEFAULT
             replaced = replace_install_dir(install_dir, extracted, remote_version, preserve)
+            record_installed_version(install_dir, remote_version,
+                                     signature=sig_info["status"],
+                                     key_id=sig_info.get("key_id") or "")
             result: Dict[str, Any] = {
                 "status": "updated",
                 "from_version": local_version,
@@ -709,6 +1161,9 @@ def do_auto_update(args: argparse.Namespace, install_dir: Path, local: Dict[str,
                 "package_url": package_url,
                 "bundle_from": local_kind,
                 "bundle_to": remote_kind,
+                "signature": sig_info["status"],
+                "signature_policy": mode,
+                "signature_key_id": sig_info.get("key_id") or "",
             }
             if remote.get("changelog_url"):
                 result["changelog_url"] = remote["changelog_url"]
@@ -769,6 +1224,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-no-sha256",
         action="store_true",
         help="云端清单未提供 sha256 时仍继续（不推荐）",
+    )
+    parser.add_argument(
+        "--pubkey",
+        metavar="FILE",
+        help="可信公钥文件（hex/base64/密钥 JSON），优先于环境变量 %s 与 manifest.json 的 update.public_key" % ENV_PUBKEY,
+    )
+    parser.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="显式允许在未验签的情况下更新（会输出警告；结果标注 signature=unverified，不会标成 verified）",
+    )
+    parser.add_argument(
+        "--allow-downgrade",
+        action="store_true",
+        help="显式允许安装低于本机记录最高版本的云端版本（防回滚默认拒绝）",
     )
     return parser
 

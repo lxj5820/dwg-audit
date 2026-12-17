@@ -45,34 +45,47 @@ MAX_BLOB = 64 * 1024 * 1024
 # ── 流式扫描 ────────────────────────────────────────────────
 
 def iter_frames(path):
-    """按组码对步进扫 DXF，逐条产出 OLE 实体。
+    """按组码对流式扫 DXF，逐条产出 OLE 实体（内存与文件大小无关）。
 
     DXF 是「码行/值行」严格交替，删除或截取都必须保持步进 2，
     否则会切在值行上把文件写坏（v1.3.1 的 strip_ole 已踩过这个坑）。
+    旧版整文件 read()+split()：38.5MB 样例仅扫描峰值就有 128MB；
+    现在逐行读，峰值只与单条 OLE 载荷同量级。
     """
+    pending = None          # 下一条待判定的 (码行, 值行)：记录体扫描时的回推位
     with open(path, "rb") as fh:
-        head = fh.read(65536)
-        fh.seek(0)
-        data = fh.read()
-    eol = b"\r\n" if b"\r\n" in head else b"\n"
-    lines = data.split(eol)
-
-    i, n = 0, len(lines)
-    while i + 1 < n:
-        if lines[i].strip() == b"0" and lines[i + 1].strip() in OLE_TYPES:
-            typ = lines[i + 1].strip().decode()
-            i += 2
+        while True:
+            if pending is not None:
+                code, val = pending
+                pending = None
+            else:
+                code = fh.readline()
+                if not code:
+                    return
+                val = fh.readline()
+                if not val:
+                    return          # 末尾孤立行：与旧版一致，不作为记录处理
+            if code.strip() != b"0" or val.strip() not in OLE_TYPES:
+                continue
+            typ = val.strip().decode()
             hexs, box, handle = [], {}, None
-            while i + 1 < n and lines[i].strip() != b"0":
-                code = lines[i].strip()
-                val = lines[i + 1].strip()
-                if code == b"310":
-                    hexs.append(val)
-                elif code == b"5":
-                    handle = val.decode("ascii", "replace")
-                elif code in (b"10", b"20", b"11", b"21", b"70", b"71", b"72", b"73", b"90"):
-                    box[code.decode()] = val.decode("ascii", "replace")
-                i += 2
+            while True:
+                c2 = fh.readline()
+                if not c2:
+                    break           # EOF：记录结束
+                v2 = fh.readline()
+                if not v2:
+                    break           # 孤立尾行：记录到此结束
+                if c2.strip() == b"0":
+                    pending = (c2, v2)   # 下一条记录开头，交回外层判定
+                    break
+                code2, val2 = c2.strip(), v2.strip()
+                if code2 == b"310":
+                    hexs.append(val2)
+                elif code2 == b"5":
+                    handle = val2.decode("ascii", "replace")
+                elif code2 in (b"10", b"20", b"11", b"21", b"70", b"71", b"72", b"73", b"90"):
+                    box[code2.decode()] = val2.decode("ascii", "replace")
             blob = b""
             if hexs:
                 try:
@@ -81,10 +94,6 @@ def iter_frames(path):
                     yield handle, typ, box, b"", "310 分块非十六进制：%s" % exc
                     continue
             yield handle, typ, box, blob, None
-            continue
-        i += 2
-
-    del lines, data
 
 
 # ── CFB ────────────────────────────────────────────────────

@@ -1,0 +1,26 @@
+# Windows 自动回归（GitHub Actions）。
+#
+name: windows-regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: 安装依赖（版本约束见 requirements.txt）
+        run: pip install -r requirements.txt
+
+      - name: 全量回归（PYTHONUTF8=1，失败即红）
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File tests/run_regression.ps1 -Python python

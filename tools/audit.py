@@ -30,9 +30,10 @@ NEUTRAL_FIELDS = ("日期", "页码", "图号", "版本", "比例", "编号", "�
                   "颜色", "材料", "门型", "五金", "灯带", "台面", "收口", "封板")
 
 PATTERNS = {
-    "手机号": r"1[3-9]\d{9}",
+    # 号码两侧不得紧邻数字，避免从更长编号中截取子串；中文、标点、分隔符等非数字相邻仍照常命中。
+    "手机号": r"(?<!\d)1[3-9]\d{9}(?!\d)",
     # 排除 10–12 位全零占位符（如 0000000000 / 000-00000000 / 0000-00000000）
-    "座机": r"(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}",
+    "座机": r"(?<!\d)(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}(?!\d)",
     "邮箱": r"[\w.\-]+@[\w\-]+\.[a-zA-Z]{2,}",
     "网址": r"(https?://|www\.)",
     "微信号": r"(微信|weixin|vx|VX|加我)",
@@ -40,7 +41,8 @@ PATTERNS = {
     "门店信息": r"(经销|代理|专卖店|旗舰店|门店|加盟|展厅)",
 }
 CONTACT_KINDS = ("手机号", "座机", "邮箱", "微信号", "QQ号")
-PHONE_RE = re.compile(r"1[3-9]\d{9}|(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8}")
+PHONE_RE = re.compile(
+    r"(?<!\d)(?:1[3-9]\d{9}|(?!0{3,4}-?0{7,8})0\d{2,3}-?\d{7,8})(?!\d)")
 # 制图栏：允许署我方设计师姓名 + 电话（2026-11-18 业务口径）
 DRAWING_FIELDS = ("制图", "绘图", "设计人", "制图人", "制图者")
 
@@ -256,6 +258,89 @@ def align_of(e):
     return 0, 0
 
 
+def _rotation_of(e):
+    """实体在所在坐标系里的旋转角（度）。MTEXT 可能由 text_direction 表示。"""
+    try:
+        if hasattr(e, "get_rotation"):
+            return float(e.get_rotation() or 0.0)
+    except Exception:
+        pass
+    try:
+        return float(e.dxf.get("rotation", 0.0) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _rotate_box_around(box, ox, oy, degrees):
+    """把轴对齐矩形绕 (ox, oy) 旋转，返回旋转后四角的轴对齐外框。"""
+    x0, y0, x1, y1 = box
+    rad = math.radians(float(degrees or 0.0))
+    c, s = math.cos(rad), math.sin(rad)
+    xs, ys = [], []
+    for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        dx, dy = x - ox, y - oy
+        xs.append(ox + dx * c - dy * s)
+        ys.append(oy + dx * s + dy * c)
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _mtext_local_bbox(world_e):
+    """取 MTEXT 去掉自身旋转并移到原点后的轴对齐外框（保持字高与行距缩放）。"""
+    try:
+        flat = world_e.copy()
+        try:
+            if flat.dxf.hasattr("text_direction"):
+                flat.dxf.discard("text_direction")
+        except Exception:
+            pass
+        flat.dxf.rotation = 0.0
+        flat.dxf.insert = (0, 0, 0)
+        return bbox_of(flat)
+    except Exception:
+        return None
+
+
+def _mtext_line_boxes_world(world_e, text, fallback_bb, char_h, halign=0, valign=3):
+    """多行 MTEXT 的行级世界外框：在局部未旋转坐标系拆行，再按实际旋转角落图。
+
+    旧实现只看轴对齐 bbox 猜测横排/竖排，遇到 45° 等任意角度、嵌套块旋转或缩放会错位；
+    这里用已应用父级变换的实体副本还原真实旋转，返回每行的轴对齐外框。
+    """
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in re.split(r"[\n\r]+", text or "")]
+    lines = [ln for ln in lines if ln]
+    if len(lines) < 2:
+        return []
+    lbb = _mtext_local_bbox(world_e)
+    if not lbb or lbb[2] <= lbb[0] or lbb[3] <= lbb[1]:
+        return _mtext_line_boxes(text, fallback_bb, char_h, halign, valign)
+    x0, y0, x1, y1 = lbb
+    lw_all, lh_all = x1 - x0, y1 - y0
+    n = len(lines)
+    max_len = max(len(ln) for ln in lines) or 1
+    slot_h = lh_all / float(n)
+    try:
+        ins = world_e.dxf.insert
+        ox, oy = float(ins.x), float(ins.y)
+    except Exception:
+        ox, oy = 0.0, 0.0
+    rot = _rotation_of(world_e)
+    out = []
+    for i, ln in enumerate(lines):
+        lw = lw_all * (len(ln) / float(max_len))
+        if halign in (1, 4):
+            lx0 = x0 + (lw_all - lw) / 2.0
+        elif halign == 2:
+            lx0 = x1 - lw
+        else:
+            lx0 = x0
+        top = y1 - i * slot_h
+        local_box = [lx0, top - slot_h, lx0 + lw, top]
+        wb = _rotate_box_around(local_box, 0.0, 0.0, rot)
+        wb = [wb[0] + ox, wb[1] + oy, wb[2] + ox, wb[3] + oy]
+        out.append({"t": ln, "bbox": [round(v, 1) for v in wb]})
+    return out
+
+
 def _mtext_line_boxes(text, bb, char_h, halign=0, valign=3, line_ratio=1.66):
     """多行 MTEXT 的行级外框。返回 [{"t": 行文本, "bbox": [x0,y0,x1,y1]}, ...]
 
@@ -312,6 +397,10 @@ def collect_texts(msp, depth=6):
     手动矩阵把块内文字的坐标、字高正确换算到世界系。
     """
     from ezdxf.math import Matrix44, Vec3
+    try:
+        from text_metrics import render_glyph_layout as _glyph_layout
+    except Exception:
+        _glyph_layout = None
 
     doc = msp.doc
     items = []
@@ -325,34 +414,84 @@ def collect_texts(msp, depth=6):
         except Exception:
             return 1.0
 
-    def push(e, src, mat, scale, text=None):
+    def _world_text(e, mat):
+        """把文字实体按父级矩阵变换到世界坐标；返回独立副本，供精确 bbox 与行框复用。"""
         try:
-            p = mat.transform(Vec3(e.dxf.insert))
-            x, y = float(p.x), float(p.y)
+            we = e.copy()
+            we.transform(mat)
+            return we
         except Exception:
-            return
+            return None
+
+    def push(e, src, mat, scale, text=None):
         t = (text if text is not None else txt_of(e)).strip()
         if not t:
             return
-        ha, va = align_of(e)
-        rec = {"t": t, "h": round(hgt_of(e) * scale, 1), "x": round(x, 2), "y": round(y, 2),
-               "halign": ha, "valign": va,
+        we = _world_text(e, mat)
+        if we is not None:
+            try:
+                p = we.dxf.insert
+                x, y = float(p.x), float(p.y)
+            except Exception:
+                we = None
+        if we is None:
+            try:
+                p = mat.transform(Vec3(e.dxf.insert))
+                x, y = float(p.x), float(p.y)
+            except Exception:
+                return
+            ha, va = align_of(e)
+            try:
+                hval = round(float(hgt_of(e)) * scale, 1)
+            except Exception:
+                hval = 0.0
+            rot = _rotation_of(e)
+            bb = bbox_of(e)
+            if bb:
+                try:
+                    pts = [mat.transform(Vec3(u, v, 0)) for u, v in (
+                        (bb[0], bb[1]), (bb[0], bb[3]), (bb[2], bb[1]), (bb[2], bb[3]))]
+                    bb = [round(min(p.x for p in pts), 1), round(min(p.y for p in pts), 1),
+                          round(max(p.x for p in pts), 1), round(max(p.y for p in pts), 1)]
+                except Exception:
+                    bb = None
+        else:
+            ha, va = align_of(we)
+            try:
+                hval = round(float(hgt_of(we)), 1)
+            except Exception:
+                hval = round(float(hgt_of(e)) * scale, 1)
+            rot = _rotation_of(we)
+            bb = bbox_of(we)
+            bbox_source = "ezdxf"
+            glyph_lines = None
+            if _glyph_layout is not None and e.dxftype() in ("TEXT", "MTEXT", "ATTRIB"):
+                try:
+                    gb, gl = _glyph_layout(doc, we)
+                except Exception:
+                    gb, gl = None, []
+                if gb:
+                    bb = gb
+                    glyph_lines = gl
+                    bbox_source = "rendered_glyphs"
+
+        rec = {"t": t, "h": hval, "x": round(x, 2), "y": round(y, 2),
+               "halign": ha, "valign": va, "rotation": round(rot, 3),
                "layer": e.dxf.layer, "type": e.dxftype(), "src": src}
-        bb = bbox_of(e)
+        if we is not None:
+            rec["bbox_source"] = bbox_source
         if bb:
-            try:
-                p0 = mat.transform(Vec3(bb[0], bb[1], 0))
-                p1 = mat.transform(Vec3(bb[2], bb[3], 0))
-                rec["bbox"] = [round(min(p0.x, p1.x), 1), round(min(p0.y, p1.y), 1),
-                               round(max(p0.x, p1.x), 1), round(max(p0.y, p1.y), 1)]
-            except Exception:
-                pass
-        # 多行 MTEXT 附行级外框：标注锚点命中某一整块文字时，可按行精确定位
-        if text is None and e.dxftype() == "MTEXT" and rec.get("bbox") and ("\n" in t or "\r" in t):
-            try:
-                ls = _mtext_line_boxes(t, rec["bbox"], hgt_of(e) * scale, ha, va)
-            except Exception:
-                ls = []
+            rec["bbox"] = bb
+        # 多行 MTEXT 附行级外框：与最终 SVG 同一套字形路径按行取外框；失败才回退旧估算
+        if text is None and e.dxftype() == "MTEXT" and we is not None:
+            ls = None
+            if glyph_lines and len(glyph_lines) >= 2:
+                ls = [{"t": ln["t"], "bbox": ln["bbox"]} for ln in glyph_lines]
+            elif "\n" in t or "\r" in t:
+                try:
+                    ls = _mtext_line_boxes_world(we, t, rec.get("bbox"), hval, ha, va)
+                except Exception:
+                    ls = []
             if ls:
                 rec["mt_lines"] = ls
         items.append(rec)
@@ -376,9 +515,11 @@ def collect_texts(msp, depth=6):
                         if a.dxf.text.strip():
                             push(a, src + ">attr", mat, scale)
                     if level < depth:
+                        # ezdxf 采用行向量矩阵：p * M_local * M_parent，组合顺序必须是 local @ parent。
+                        # 旧写法 mat @ e.matrix44() 会把父级平移一起缩放/旋转，嵌套块文字整体漂移。
                         walk(doc.blocks[e.dxf.name], level + 1,
                              "%s>%s" % (src, e.dxf.name) if src else e.dxf.name,
-                             mat @ e.matrix44())
+                             e.matrix44() @ mat)
             except Exception:
                 continue
 
@@ -2135,11 +2276,12 @@ def _apply_template_overrides(template, merged, record_effect):
 
     used_oids = list(template.get("override_ids") or [])
 
-    # R9：放行指定旧图框块
-    if raw_frame_state == "old" and allowed_map:
+    # R9：放行指定旧图框块（全旧或新旧混用均按实际插入的旧块判断，新块不需也不可替代豁免）
+    if raw_frame_state in ("old", "mixed") and allowed_map:
         fb = template.get("frame_blocks") or []
-        if fb and all(b == NEW_FRAME_BLOCK or b in allowed_map for b in fb):
-            matched_blocks = [b for b in fb if b in allowed_map]
+        old_blocks = [b for b in fb if b != NEW_FRAME_BLOCK]
+        if old_blocks and all(b in allowed_map for b in old_blocks):
+            matched_blocks = old_blocks
             r9_oids = []
             for b in matched_blocks:
                 oid = allowed_map[b]
@@ -2154,6 +2296,18 @@ def _apply_template_overrides(template, merged, record_effect):
             template["raw_using_new_frame"] = raw_using_new
             template["overridden"] = True
             template["override_ids"] = used_oids
+            old_frames = template.get("old_frames")
+            if isinstance(old_frames, list):
+                for ent in old_frames:
+                    if not isinstance(ent, dict):
+                        continue
+                    blk = ent.get("block")
+                    if blk in allowed_map:
+                        ent["allowed"] = True
+                        oid = allowed_map[blk]
+                        oids = ent.setdefault("override_ids", [])
+                        if oid not in oids:
+                            oids.append(oid)
             for oid in r9_oids:
                 record_effect(oid, {
                     "clause": "R9",
@@ -2509,17 +2663,46 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
         meta = json.load(open(pages_json, encoding="utf-8"))
         page_boxes = [tuple(p["bbox"]) for p in meta.get("pages", [])]
 
-    def page_of(it):
+    def _page_of_point(x, y):
         # 页框可能重叠（图框紧挨）：取**中心距离最近**的匹配页框。
         # 取首个或面积最小都会把信息栏错归到相邻页（重叠页框常等宽等高），
         # 文字更靠近它所属图框的中心，归页才准。
         best, best_d = 0, None
         for i, (x0, y0, x1, y1) in enumerate(page_boxes, 1):
-            if x0 <= it["x"] <= x1 and y0 <= it["y"] <= y1:
+            if x0 <= x <= x1 and y0 <= y <= y1:
                 cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-                d = (it["x"] - cx) ** 2 + (it["y"] - cy) ** 2
+                d = (x - cx) ** 2 + (y - cy) ** 2
                 if best_d is None or d < best_d:
                     best, best_d = i, d
+        return best
+
+    def page_of(it):
+        x, y = it.get("x"), it.get("y")
+        pg = _page_of_point(x, y) if isinstance(x, (int, float)) and isinstance(y, (int, float)) else 0
+        if pg:
+            return pg
+        # 页边文字：插入点可能刚好落在框外（对齐锚点/旋转/浮点误差），但文字本体在框内。
+        # 仅当文字框中心落入页框，或与某页重叠达到文字框面积一半时才兜底归页，避免抓走原图区。
+        bb = it.get("bbox")
+        if not bb or len(bb) != 4:
+            return 0
+        bx0, by0, bx1, by1 = [float(v) for v in bb]
+        area = max(bx1 - bx0, 0.0) * max(by1 - by0, 0.0)
+        if area <= 0:
+            return 0
+        cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+        best, best_key = 0, None
+        for i, (x0, y0, x1, y1) in enumerate(page_boxes, 1):
+            iw = min(bx1, x1) - max(bx0, x0)
+            ih = min(by1, y1) - max(by0, y0)
+            inter = max(iw, 0.0) * max(ih, 0.0)
+            center_in = x0 <= cx <= x1 and y0 <= cy <= y1
+            if not center_in and inter / area < 0.5:
+                continue
+            pcx, pcy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            key = (1 if center_in else 0, inter, -((cx - pcx) ** 2 + (cy - pcy) ** 2))
+            if best_key is None or key > best_key:
+                best, best_key = i, key
         return best
 
     for it in items:
@@ -2555,23 +2738,52 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             frames.append(rec)
 
     # 图框块名判定（R9：只判断图框块名为「泛微图框-2026新」）
-    #   · frame_state: "new" 仅认「泛微图框-2026新」，经 overrides R9 放行则为 "allowed"，均判 verdict="ok"
-    #   · "old" / "none" 命中 R9
+    #   · frame_state: "new"（全部插入均为标准块）/ "mixed"（新旧混用）/ "old"（全旧）/ "none"（无插入）
+    #   · "new" 标准通过；经 overrides R9 放行（全部旧块在特批白名单）为 "allowed"；
+    #     "mixed" / "old" / "none" 原始判定均命中 R9，不得因混用中存在新块而整图通过。
     frame_blocks = sorted({f["block"] for f in frames})
+    old_frames = [f for f in frames if f["block"] != NEW_FRAME_BLOCK]
+    standard_frames = [f for f in frames if f["block"] == NEW_FRAME_BLOCK]
+    old_frame_blocks = sorted({f["block"] for f in old_frames})
+    old_frame_pages = sorted({
+        int(f["page"]) for f in old_frames
+        if isinstance(f.get("page"), int) and f.get("page") >= 1
+    })
     if not frame_blocks:
         tpl_frame = "none"
-    elif NEW_FRAME_BLOCK in frame_blocks:
+    elif not old_frames:
         tpl_frame = "new"
+    elif standard_frames:
+        tpl_frame = "mixed"
     else:
         tpl_frame = "old"
     if tpl_frame == "new":
         tpl_verdict = "ok"
+    elif tpl_frame == "mixed":
+        tpl_verdict = "混用新旧图框"
     elif tpl_frame == "old":
         tpl_verdict = "旧图框"
     else:
         tpl_verdict = "无图框块"
     template = {
         "frame_blocks": frame_blocks,
+        "old_frame_blocks": old_frame_blocks,
+        "old_frame_pages": old_frame_pages,
+        "old_frames": [
+            {
+                "page": (int(f.get("page"))
+                         if isinstance(f.get("page"), int) and f.get("page") >= 1 else None),
+                "block": f["block"],
+                "allowed": False,
+            }
+            for f in sorted(
+                old_frames,
+                key=lambda x: (
+                    x.get("page") if isinstance(x.get("page"), int) else 0,
+                    x.get("block") or "",
+                ),
+            )
+        ],
         "new_frame_block": NEW_FRAME_BLOCK,
         "using_new_frame": tpl_frame == "new",
         "frame_state": tpl_frame,
@@ -2857,17 +3069,20 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
     )
 
     # 按页关键项（只用于 facts_summary.json，不写进 facts.json）
+    # 不再按总页数阈值整批省略：无论多少页都逐页保留，避免大项目 R15/R16 静默丢页。
     page_key_info = {}
     by_page = {}
     for r in tb:
         by_page.setdefault(r.get("page"), []).append(r)
-    if len(by_page) <= 80:
-        for pg in sorted(p for p in by_page if isinstance(p, int) and p >= 1):
-            p_items = [it for it in items_scoped if it.get("page") == pg]
-            if p_items:
-                p_ki = find_key_info(p_items, by_page[pg], hw_lib, page_boxes=page_boxes)
-                _apply_hw_overrides(p_ki.get("五金"), merged_overrides, record_effect=None)
-                page_key_info[str(pg)] = _compact_key_info(p_ki)
+    items_by_page = {}
+    for it in items_scoped:
+        items_by_page.setdefault(it.get("page"), []).append(it)
+    for pg in sorted(p for p in by_page if isinstance(p, int) and p >= 1):
+        p_items = items_by_page.get(pg) or []
+        if p_items:
+            p_ki = find_key_info(p_items, by_page[pg], hw_lib, page_boxes=page_boxes)
+            _apply_hw_overrides(p_ki.get("五金"), merged_overrides, record_effect=None)
+            page_key_info[str(pg)] = _compact_key_info(p_ki)
 
     size_mb = round(os.path.getsize(path) / 1048576, 2) if os.path.exists(path) else None
 

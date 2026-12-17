@@ -14,6 +14,9 @@
   3) 只回写直链（已经用别的方式传好了）
        python tools/publish_vendor.py --set-url "https://cdn.example.com/cadcraft-cli.exe"
 
+HTTPS 证书策略：默认用系统证书校验（含主机名校验）；自签 NAS 用
+--cacert <pem> 追加可信证书；只有受控调试环境才用 --insecure（会打印警告）。
+
 推送成功后会把直链写进清单的 urls[]，技能首次调用时自动下载。
 """
 import argparse
@@ -56,16 +59,43 @@ def local_of(entry):
 
 # ── WebDAV ──────────────────────────────────────────────────
 
-def _conn_for(base):
+def ssl_context(cacert=None, insecure=False):
+    """HTTPS 证书策略：默认按系统证书校验（含主机名校验）。
+
+    · --cacert <pem>：在系统证书之外追加指定的可信证书（自签 NAS 用）。
+    · --insecure：显式关闭校验，仅限内网调试；会打印警告。
+    """
+    import ssl
+
+    if insecure:
+        print("警告：--insecure 已关闭 HTTPS 证书校验，Basic 凭据可能被中间人截获，"
+              "仅限受控调试环境使用", file=sys.stderr)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    ctx = ssl.create_default_context()          # 系统 CA + 主机名校验
+    if cacert:
+        path = os.path.expanduser(cacert)
+        if not os.path.isfile(path):
+            raise PublishError("--cacert 文件不存在：%s" % path)
+        try:
+            ctx.load_verify_locations(path)
+        except (OSError, ssl.SSLError, ValueError) as exc:
+            raise PublishError("--cacert 无法加载证书 %s：%s" % (path, exc)) from exc
+    return ctx
+
+
+def _conn_for(base, cacert=None, insecure=False):
     u = urllib.parse.urlparse(base)
     if u.scheme not in ("http", "https"):
         raise PublishError("WebDAV 地址必须是 http/https：%s" % base)
     if u.scheme == "https":
-        import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE      # 家用 NAS 多为自签证书
-        return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=120, context=ctx), u
+        ctx = ssl_context(cacert, insecure)
+        return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=120,
+                                           context=ctx), u
+    print("[warn] WebDAV 地址是明文 http，Basic 凭据会在网络上明文传输，建议改用 https",
+          file=sys.stderr)
     return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=120), u
 
 
@@ -81,12 +111,13 @@ def _request(conn, method, path, headers=None, body=None):
     return resp.status, data
 
 
-def webdav_upload(base, remote_dir, entry, user, pwd, public_base=None):
+def webdav_upload(base, remote_dir, entry, user, pwd, public_base=None,
+                  cacert=None, insecure=False):
     local = local_of(entry)
     if not os.path.isfile(local):
         raise PublishError("本地缺文件，先跑 fetch_vendor.py：%s" % local)
 
-    conn, u = _conn_for(base)
+    conn, u = _conn_for(base, cacert=cacert, insecure=insecure)
     auth = {"Authorization": _auth_header(user, pwd)}
     base_path = u.path.rstrip("/")
     dirs = [d for d in (remote_dir or "").strip("/").split("/") if d]
@@ -167,6 +198,12 @@ def main(argv=None):
     ap.add_argument("--set-url", metavar="URL", help="只回写下载直链，不上传")
     ap.add_argument("--replace", action="store_true", help="清掉旧 urls 只留新地址")
     ap.add_argument("--only", help="只处理某个 path")
+    ap.add_argument("--cacert", metavar="PEM",
+                    default=os.environ.get("DWG_AUDIT_WEBDAV_CACERT"),
+                    help="HTTPS 追加的可信证书 PEM（默认读环境变量 DWG_AUDIT_WEBDAV_CACERT）；"
+                         "不传则只用系统证书校验")
+    ap.add_argument("--insecure", action="store_true",
+                    help="关闭 HTTPS 证书校验（仅限内网调试，会打印警告）")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
@@ -208,7 +245,8 @@ def main(argv=None):
     rc = 0
     for entry in entries:
         try:
-            url = webdav_upload(base, args.remote_dir, entry, user, pwd, args.public_base)
+            url = webdav_upload(base, args.remote_dir, entry, user, pwd, args.public_base,
+                                cacert=args.cacert, insecure=args.insecure)
         except (PublishError, OSError) as exc:
             print("[x] %s：%s" % (entry["path"], exc), file=sys.stderr)
             rc = 1

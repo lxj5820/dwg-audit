@@ -15,8 +15,10 @@
 """
 import os
 import re
+import io
 import sys
 import glob
+import codecs
 import shutil
 import subprocess
 
@@ -27,76 +29,289 @@ DROP_TYPES = (b"OLE2FRAME", b"OLEFRAME")
 
 # ── 中文转义规范化 ──────────────────────────────────────────
 # cadcraft 等引擎会把中文写成 \U+XXXX 字面，ezdxf 读入不会自动解码，
-# 导致渲染满屏 \U+、信息栏配对失效、视图识别为 0。在转换出口一次性规范化：
-# 解码 \U+XXXX → GBK 中文，codepage 归一到 ANSI_936（ezdxf 按 GBK 读）。
+# 导致渲染满屏 \U+、信息栏配对失效、视图识别为 0。在转换出口一次性规范化。
+# 编码分派以真实文件头 $ACADVER 为准（实测 ezdxf 1.4.5 读回规则）：
+#   AC1021+（R2007 起）一律按 UTF-8 读回、无视 $DWGCODEPAGE：
+#     \U+ 解成 UTF-8 字节；原始字节非 UTF-8 的按 GBK 转码；codepage → ANSI_65001。
+#   老版本按 $DWGCODEPAGE 读回（ANSI_936→gbk；ANSI_65001 会落回 cp1252）：
+#     \U+ 解成 GBK 字节；混排的 UTF-8 中文转码成 GBK；codepage → ANSI_936。
+#   老版本原始字节本身非 UTF-8（已是 GBK 合法形态）则原样保留。
 # 注意不能用 ezdxf.saveas()：它会把 codepage 强制回 ANSI_1252，中文又变回转义。
-_UNICODE_ESC = re.compile(rb"\\U\+([0-9A-Fa-f]{4})")
+_UNICODE_ESC = re.compile(rb"\\U\+([0-9A-Fa-f]{4})", re.IGNORECASE)
+_ACADVER_RE = re.compile(rb"\$ACADVER[ \t]*\r?\n[ \t]*1[ \t]*\r?\n[ \t]*(AC\d{4})")
 _CODEPAGE_RE = re.compile(rb"(\$DWGCODEPAGE\r?\n\s*3\r?\n)[^\r\n]+")
 ACIS_TYPES = (b"REGION", b"BODY", b"3DSOLID")
+
+
+def _iter_raw_pairs(fh):
+    """按「码行/值行」成对读取二进制行（保留原始行尾字节）。
+
+    末尾孤立行以 (行, None) 产出。流式处理整文件，内存只与单行长度有关，
+    不再随图纸体积增长（旧版整文件 read()+split()，38.5MB 样例峰值 216MB）。
+    """
+    while True:
+        code = fh.readline()
+        if not code:
+            return
+        val = fh.readline()
+        yield code, (val or None)
+
+
+def _drop_records(pairs, types, stats):
+    """按对步进，整条丢弃 (0, 类型∈types) 记录，产出保留的原始行。
+
+    删除记录时保持步进 2，直到下一条以码行 0 开头的记录——与旧版
+    split(eol) 实现语义一致；行尾原样保留，纯 CRLF/LF 文件逐字节一致。
+    stats["removed"] 记各类型条数；stats["dropped"] 记丢弃字节数。
+    """
+    dropping = False
+    for code, val in pairs:
+        if val is None:
+            yield code, None        # 末尾孤立行：原样保留（旧版 if i < n 分支）
+            continue
+        is_start = code.strip() == b"0"
+        if dropping:
+            if is_start:
+                dropping = False    # 下一条记录开头：交回常规判定
+            else:
+                stats["dropped"] += len(code) + len(val)
+                continue
+        if is_start and val.strip() in types:
+            typ = val.strip().decode()
+            stats["removed"][typ] = stats["removed"].get(typ, 0) + 1
+            stats["dropped"] += len(code) + len(val)
+            dropping = True
+            continue
+        yield code, val
+
+
+def _file_has_any(path, needles, chunk=1 << 20):
+    """分块扫描文件是否出现任一标记（不整文件读入）。OSError 原样抛出。"""
+    overlap = max(len(n) for n in needles) - 1
+    prev = b""
+    with open(path, "rb") as fh:
+        while True:
+            buf = fh.read(chunk)
+            if not buf:
+                return False
+            hay = prev + buf
+            if any(n in hay for n in needles):
+                return True
+            prev = hay[-overlap:] if overlap else b""
 
 
 def _strip_acis(data):
     """剥离 ACIS 三维实体（REGION/BODY/3DSOLID）。审图只看 2D，
     且其 SAT 数据可能含非 ASCII，ezdxf 加载时 crypt.decode 会 UnicodeEncodeError。
-    按组码对步进删除整条记录，其余与源文件逐字节一致。"""
-    eol = b"\r\n" if b"\r\n" in data else b"\n"
-    lines = data.split(eol)
-    kept, i, n, rm = [], 0, len(lines), 0
-    while i + 1 < n:
-        if lines[i].strip() == b"0" and lines[i + 1].strip() in ACIS_TYPES:
-            rm += 1
-            i += 2
-            while i + 1 < n and lines[i].strip() != b"0":
-                i += 2
-            continue
-        kept.append(lines[i])
-        kept.append(lines[i + 1])
-        i += 2
-    if i < n:
-        kept.append(lines[i])
-    return eol.join(kept), rm
+    按组码对步进删除整条记录，其余与源文件逐字节一致。
+    （内存版接口；_normalize_unicode 对大图走文件级流式路径。）"""
+    stats = {"removed": {}, "dropped": 0}
+    out = io.BytesIO()
+    for code, val in _drop_records(_iter_raw_pairs(io.BytesIO(data)), ACIS_TYPES, stats):
+        out.write(code)
+        if val is not None:
+            out.write(val)
+    return out.getvalue(), sum(stats["removed"].values())
+
+
+def _esc_decoder(enc):
+    """返回 \\U+XXXX 转义的替换函数：解码为 enc 编码字节（无法编码则原样保留）。"""
+    def _decode(m):
+        try:
+            return chr(int(m.group(1), 16)).encode(enc)
+        except (ValueError, UnicodeEncodeError):
+            return m.group(0)
+    return _decode
+
+
+def _tc_to_gbk(ln):
+    """UTF-8 字节 → GBK（老版本按 codepage 读回需要）；非 UTF-8/转不动则原样保留。
+
+    按行调用安全：UTF-8 多字节与 GBK 双字节都不可能跨 \\n/\\r 分界。
+    """
+    try:
+        return ln.decode("utf-8").encode("gbk")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return ln
+
+
+def _tc_to_utf8(ln):
+    """非 UTF-8 字节按 GBK 转成 UTF-8（AC1021+ 只按 UTF-8 读回）；已是 UTF-8 则原样保留。"""
+    try:
+        ln.decode("utf-8")
+        return ln
+    except UnicodeDecodeError:
+        pass
+    try:
+        return ln.decode("gbk").encode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return ln
+
+
+_TC_FUNCS = {"to_gbk": _tc_to_gbk, "to_utf8": _tc_to_utf8}
+
+
+def _read_acadver(path, limit=1 << 20):
+    """读真实文件头 $ACADVER（HEADER 节恒在 ASCII DXF 开头），未找到返回 None。"""
+    try:
+        with open(path, "rb") as fh:
+            buf = fh.read(limit)
+    except OSError:
+        return None
+    m = _ACADVER_RE.search(buf)
+    return m.group(1) if m else None
+
+
+def _scan_normalize(path):
+    """规范化第一遍：只读扫描。
+
+    返回 (ACIS 条数, 有无 \\U+/\\u+ 转义, 整体是否严格 UTF-8, 有无非 ASCII 字节)。
+    UTF-8 判定覆盖「ACIS 剥离后」的全部内容（转义字面本身是 ASCII，不影响判定），
+    增量解码逐行推进，内存 O(单行)。
+    """
+    stats = {"removed": {}, "dropped": 0}
+    saw_u = False
+    u8_ok = True
+    has_hi = False
+    decoder = codecs.getincrementaldecoder("utf-8")("strict")
+    with open(path, "rb") as fh:
+        for code, val in _drop_records(_iter_raw_pairs(fh), ACIS_TYPES, stats):
+            for chunk in ((code,) if val is None else (code, val)):
+                if not saw_u and (b"\\U+" in chunk or b"\\u+" in chunk):
+                    saw_u = True        # 有转义走转义分支，判定仍需继续（编码分派要用）
+                if not has_hi and any(b >= 0x80 for b in chunk):
+                    has_hi = True
+                if u8_ok:
+                    try:
+                        decoder.decode(chunk)
+                    except UnicodeDecodeError:
+                        u8_ok = False
+    if u8_ok:
+        try:
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            u8_ok = False
+    return sum(stats["removed"].values()), saw_u, u8_ok, has_hi
+
+
+def _rewrite_normalize(path, mode, esc_enc=None, tc=None):
+    """规范化第二遍：流式重写（ACIS 剥离 + 转码 + \\U+ 解码 + codepage 归一）。
+
+    esc_enc: \\U+ 解码目标编码（None = 本文件无转义）。
+    tc: None | "to_gbk"（UTF-8 → GBK，老版本）| "to_utf8"（非 UTF-8 按 GBK → UTF-8，
+    AC1021+）。转码先于 \\U+ 解码执行，互不干扰（转义字面是 ASCII，转码对它恒等）。
+    返回 (是否有改动, codepage 是否实际改写)；无改动时不落盘（临时文件即弃）。
+    codepage 标签最多跨 3 行，匹配前先攒小窗口，其余行即时写盘。
+    """
+    stats = {"removed": {}, "dropped": 0}
+    esc_sub = None
+    if esc_enc:
+        dec = _esc_decoder(esc_enc)
+        esc_sub = lambda ln: _UNICODE_ESC.sub(dec, ln)
+    tc_fn = _TC_FUNCS.get(tc) if tc else None
+    tmp = path + ".norm.tmp"
+    changed = applied = False
+    win = []
+    try:
+        with open(path, "rb") as fin, open(tmp, "wb") as fout:
+            for code, val in _drop_records(_iter_raw_pairs(fin), ACIS_TYPES, stats):
+                for ln in ((code,) if val is None else (code, val)):
+                    if tc_fn:
+                        new = tc_fn(ln)
+                        if new != ln:
+                            changed = True
+                        ln = new
+                    if esc_sub is not None and b"\\" in ln:
+                        new = esc_sub(ln)
+                        if new != ln:
+                            changed = True
+                        ln = new
+                    if mode is None or applied:
+                        fout.write(ln)
+                        continue
+                    win.append(ln)
+                    joined = b"".join(win)
+                    if _CODEPAGE_RE.search(joined):
+                        fout.write(_CODEPAGE_RE.sub(
+                            lambda m: m.group(1) + mode, joined, count=1))
+                        applied = changed = True
+                        win.clear()
+                    elif b"$DWGCODEPAGE" not in joined:
+                        for w in win:
+                            fout.write(w)
+                        win.clear()
+                    elif len(win) >= 8:
+                        # 攒了 8 行还没匹配上：标签不可能跨这么长，旧行放行
+                        fout.write(win.pop(0))
+            for w in win:
+                fout.write(w)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    if stats["removed"]:
+        changed = True
+    if not changed:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False, False
+    if applied and mode == b"ANSI_65001" and esc_sub is None and tc_fn is None:
+        print("      规范化：UTF-8 中文 → codepage ANSI_65001")
+    os.replace(tmp, path)
+    return True, applied
 
 
 def _normalize_unicode(dxf_path):
-    """规范化 DXF：剥离 ACIS 三维实体 + 统一中文编码。
+    """规范化 DXF：剥离 ACIS 三维实体 + 中文编码归一（流式两遍，内存 O(单行)）。
 
-    两类编码情况：
-    1. \\U+XXXX 转义（如示例楼盘C）→ 解码为 GBK，codepage ANSI_936；
-    2. UTF-8 中文但 codepage 声明 ANSI_1252（如示例楼盘B）→ codepage 改 ANSI_65001。
+    编码分派以真实文件头 $ACADVER 为准（实测 ezdxf 读回规则）：
+    1. AC1021+（R2007 起）一律按 UTF-8 读回、无视 $DWGCODEPAGE：
+       \\U+ → UTF-8 字节；原始字节非 UTF-8 → 按 GBK 转码；codepage → ANSI_65001；
+    2. 老版本按 $DWGCODEPAGE 读回（ANSI_936→gbk，ANSI_65001 会落回 cp1252）：
+       \\U+ → GBK 字节；混排 UTF-8 中文 → 转码 GBK；codepage → ANSI_936；
+       原始字节本身非 UTF-8（已是 GBK 合法形态）原样保留。
     注意不能用 ezdxf.saveas()（强制 codepage 回 ANSI_1252），必须文本级重写。
+
+    第一遍只读扫描定分支；确有改动才第二遍流式重写（无改动不碰原文件）。
     """
     try:
-        data = open(dxf_path, "rb").read()
+        n_acis, saw_u, u8_ok, has_hi = _scan_normalize(dxf_path)
     except OSError:
         return
-    orig = data
-    data, n_acis = _strip_acis(data)
+    ver = _read_acadver(dxf_path)
+    is_new = ver is not None and ver >= b"AC1021"
     if n_acis:
         print("      剥离 ACIS 三维实体 ×%d（REGION/BODY/3DSOLID，SAT 含非 ASCII 会崩 ezdxf）" % n_acis)
-
-    if b"\\U+" in data or b"\\u+" in data:
-        def _sub(m):
-            try:
-                return chr(int(m.group(1), 16)).encode("gbk")
-            except (ValueError, UnicodeEncodeError):
-                return m.group(0)
-        data = _UNICODE_ESC.sub(_sub, data)
-        data = _CODEPAGE_RE.sub(lambda m: m.group(1) + b"ANSI_936", data, count=1)
-        print("      规范化：\\U+ 转义 → GBK 中文（codepage ANSI_936）")
-    else:
-        try:
-            has_cn = any("一" <= c <= "鿿" for c in data.decode("utf-8"))
-        except UnicodeDecodeError:
-            has_cn = False
-        if has_cn:
-            new = _CODEPAGE_RE.sub(lambda m: m.group(1) + b"ANSI_65001", data, count=1)
-            if new != data:
-                data = new
-                print("      规范化：UTF-8 中文 → codepage ANSI_65001")
-
-    if data != orig:
-        with open(dxf_path, "wb") as fh:
-            fh.write(data)
+    mode = esc_enc = tc = None
+    if saw_u:
+        if is_new:
+            mode, esc_enc = b"ANSI_65001", "utf-8"
+            tc = None if u8_ok else "to_utf8"
+            print("      规范化：\\U+ 转义 → UTF-8 中文（R2007+ 按 UTF-8 读回，codepage ANSI_65001）")
+        else:
+            mode, esc_enc = b"ANSI_936", "gbk"
+            tc = "to_gbk" if (u8_ok and has_hi) else None
+            print("      规范化：\\U+ 转义 → GBK 中文（codepage ANSI_936）")
+        if tc == "to_utf8":
+            print("      规范化：原始字节非 UTF-8 → 按 GBK 转码为 UTF-8")
+        elif tc == "to_gbk":
+            print("      规范化：混排 UTF-8 中文 → 转码为 GBK")
+    elif is_new and not u8_ok and has_hi:
+        mode, tc = b"ANSI_65001", "to_utf8"
+        print("      规范化：GBK 中文 → UTF-8 字节（R2007+ 按 UTF-8 读回，codepage ANSI_65001）")
+    elif u8_ok and has_hi:
+        if is_new:
+            mode = b"ANSI_65001"     # 纯 codepage 归一，提示由重写段打印
+        else:
+            mode, tc = b"ANSI_936", "to_gbk"
+            print("      规范化：UTF-8 中文 → GBK 字节（老版本按 codepage 读回，codepage ANSI_936）")
+    if not n_acis and mode is None:
+        return
+    _rewrite_normalize(dxf_path, mode, esc_enc, tc)
 
 
 # ── 引擎定位 ────────────────────────────────────────────────
@@ -235,30 +450,15 @@ def strip_ole(data):
     DXF 是「码行/值行」严格交替，因此按步进 2 遍历；
     删除整条记录时也必须保持步进 2，否则会切在值行上把文件写坏。
     按 bytes 操作、不解码字符集，除被删记录外与源文件逐字节一致。
+    （内存版接口；_lighten 对大图走文件级流式路径，核心同为 _drop_records。）
     """
-    eol = b"\r\n" if b"\r\n" in data else b"\n"
-    lines = data.split(eol)
-    kept, removed, dropped = [], {}, 0
-    i, n = 0, len(lines)
-
-    while i + 1 < n:
-        if lines[i].strip() == b"0" and lines[i + 1].strip() in DROP_TYPES:
-            typ = lines[i + 1].strip().decode()
-            start = i
-            i += 2
-            while i + 1 < n and lines[i].strip() != b"0":
-                i += 2
-            removed[typ] = removed.get(typ, 0) + 1
-            dropped += sum(len(x) + len(eol) for x in lines[start:i])
-            continue
-        kept.append(lines[i])
-        kept.append(lines[i + 1])
-        i += 2
-
-    if i < n:
-        kept.append(lines[i])
-
-    return eol.join(kept), removed, dropped
+    stats = {"removed": {}, "dropped": 0}
+    out = io.BytesIO()
+    for code, val in _drop_records(_iter_raw_pairs(io.BytesIO(data)), DROP_TYPES, stats):
+        out.write(code)
+        if val is not None:
+            out.write(val)
+    return out.getvalue(), stats["removed"], stats["dropped"]
 
 
 def _lighten(dxf_path, keep_raw=True, keep_ole=False, extract_ole=True):
@@ -285,10 +485,29 @@ def _lighten(dxf_path, keep_raw=True, keep_ole=False, extract_ole=True):
         print("      按 --keep-ole 保留 OLE 负载，不剥离")
         return dxf_path
 
-    data = open(dxf_path, "rb").read()
-    new_data, removed, _ = strip_ole(data)
+    # 流式剥离：不整文件读入（旧版 data+split 行列表+join，内存≈ 文件 4 倍）
+    if not _file_has_any(dxf_path, DROP_TYPES):
+        return dxf_path              # 没有 OLE 字样，原文件不动
+    in_size = os.path.getsize(dxf_path)
+    tmp = dxf_path + ".strip.tmp"
+    stats = {"removed": {}, "dropped": 0}
+    try:
+        with open(dxf_path, "rb") as fin, open(tmp, "wb") as fout:
+            for code, val in _drop_records(_iter_raw_pairs(fin), DROP_TYPES, stats):
+                fout.write(code)
+                if val is not None:
+                    fout.write(val)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    removed = stats["removed"]
     if not removed:
+        os.remove(tmp)
         return dxf_path
+    out_size = os.path.getsize(tmp)
     if keep_raw:
         raw_dir = os.path.join(os.path.dirname(dxf_path), "raw")
         os.makedirs(raw_dir, exist_ok=True)
@@ -296,11 +515,10 @@ def _lighten(dxf_path, keep_raw=True, keep_ole=False, extract_ole=True):
         if os.path.exists(raw_path):
             os.remove(raw_path)          # 重跑时覆盖，Windows 上 move 不覆盖已存在文件
         shutil.move(dxf_path, raw_path)
-    with open(dxf_path, "wb") as fh:
-        fh.write(new_data)
+    os.replace(tmp, dxf_path)
     print("      剥离 %s ×%d：%.1fMB → %.1fMB"
           % ("+".join(removed), sum(removed.values()),
-             len(data) / 1048576, len(new_data) / 1048576))
+             in_size / 1048576, out_size / 1048576))
     return dxf_path
 
 
@@ -321,27 +539,34 @@ def _has_udo_markers(path, limit=32 * 1024 * 1024):
 
 def convert(src, outdir, version="ACAD2018", engine="auto", keep_raw=True, keep_ole=False):
     src, outdir = os.path.abspath(src), os.path.abspath(outdir)
-    cc, oda = find_cadcraft(), find_oda()
+    if engine not in ("auto", "cadcraft", "oda"):
+        raise SystemExit("未知引擎：%s（可选 auto / cadcraft / oda）" % engine)
 
+    # 引擎按需定位：find_cadcraft 未命中会联网自动下载，--engine oda 时绝不能触发；
+    # find_oda 无下载逻辑，但也只在真正要用到时才查找。
+    cc = find_cadcraft() if engine in ("auto", "cadcraft") else None
     if engine == "cadcraft" and not cc:
         raise SystemExit("指定 --engine cadcraft，但没找到 cadcraft-cli。\n"
                          "设 CADCRAFT_CLI，或解压便携版到 <CADViewer>/bin/cadcraft/。")
-    chain = {"cadcraft": [("cadcraft", cc)], "oda": [("oda", oda)],
-             "auto": [("cadcraft", cc), ("oda", oda)]}.get(engine)
-    if chain is None:
-        raise SystemExit("未知引擎：%s（可选 auto / cadcraft / oda）" % engine)
-    if not any(ok for _, ok in chain):
-        raise SystemExit(
-            "没有任何可用的 DWG 转换器。\n"
-            "  cadcraft：解压便携版到 <CADViewer>/bin/cadcraft/，或设 CADCRAFT_CLI\n"
-            "  ODA：放到 %s，或设 ODA_CONVERTER\n"
-            "  下载：https://www.opendesign.com/guestfiles/oda_file_converter"
-            % os.path.join(SKILL_ROOT, "vendor", "odacvt"))
+    _oda = ["unset"]
 
-    made, errors = [], []
-    for name, ok in chain:
-        if not ok:
+    def get_oda():
+        if _oda[0] == "unset":
+            _oda[0] = find_oda()
+        return _oda[0]
+
+    if engine == "cadcraft":
+        chain = [("cadcraft", lambda: cc)]
+    elif engine == "oda":
+        chain = [("oda", get_oda)]
+    else:  # auto：cadcraft 优先，ODA 只在 cadcraft 缺失或失败时才定位
+        chain = [("cadcraft", lambda: cc), ("oda", get_oda)]
+
+    made, errors, any_engine = [], [], False
+    for name, resolve in chain:
+        if not resolve():
             continue
+        any_engine = True
         try:
             made = (_with_cadcraft(cc, src, outdir, version) if name == "cadcraft"
                     else _with_oda(src, outdir, version))
@@ -350,7 +575,7 @@ def convert(src, outdir, version="ACAD2018", engine="auto", keep_raw=True, keep_
             made = []
         if made:
             # 天正/浩辰图纸：cadcraft 丢自定义对象，auto 模式下改用 ODA 重转
-            if name == "cadcraft" and engine == "auto" and oda:
+            if name == "cadcraft" and engine == "auto" and get_oda():
                 hit = [p for p in made if _has_udo_markers(p)]
                 if hit:
                     print("[引擎] 检出天正/自定义对象痕迹 → 改用 ODA 重转（避免墙、门窗丢失）")
@@ -367,6 +592,13 @@ def convert(src, outdir, version="ACAD2018", engine="auto", keep_raw=True, keep_
         errors.append("%s: 未产出 DXF" % name)
 
     if not made:
+        if not any_engine:
+            raise SystemExit(
+                "没有任何可用的 DWG 转换器。\n"
+                "  cadcraft：解压便携版到 <CADViewer>/bin/cadcraft/，或设 CADCRAFT_CLI\n"
+                "  ODA：放到 %s，或设 ODA_CONVERTER\n"
+                "  下载：https://www.opendesign.com/guestfiles/oda_file_converter"
+                % os.path.join(SKILL_ROOT, "vendor", "odacvt"))
         raise SystemExit("转换失败：\n" + "\n".join(errors))
 
     for p in made:

@@ -28,9 +28,11 @@
 |---|---|
 | `frame_blocks` | 图内所有含「图框」字样的块名（标准新图框 `泛微图框-2026新`、旧图框如 `图框-泛微-赵诚1`） |
 | `new_frame_block` | 现行标准图框块名常量（固定为 `泛微图框-2026新`） |
-| `using_new_frame` | 布尔值，是否使用标准新图框（`frame_state == "new"`） |
-| `frame_state` | `new` / `allowed` / `old` / `none` → **R9：`new`（标准）或 `allowed`（局部覆盖特批放行）通过；`old` / `none` 命中**（`none` 永不可放行） |
-| `verdict` | 图框判定结果（`ok` / `旧图框` / `无图框块`；仅对应 R9，**严禁据此判 R14 或写入 `redlines[]`/`issues[]`**） |
+| `using_new_frame` | 布尔值，是否全部实际插入的图框均为标准新图框（仅 `frame_state == "new"` 为 `true`） |
+| `frame_state` | `new` / `allowed` / `mixed` / `old` / `none` → **R9：`new`（标准）或 `allowed`（局部覆盖特批放行全部旧块）通过；`old` / `mixed` / `none` 命中**（新旧混用不得因有新框而整图通过，`none` 永不可放行） |
+| `old_frame_blocks` / `old_frame_pages` | 实际插入的非标准图框块名与所在页（按 `page` 升序；未落入页框的插入不列页） |
+| `old_frames` | 每个非标准图框插入：`{page, block, allowed}`；经 R9 白名单放行时 `allowed=true` 并带 `override_ids` |
+| `verdict` | 图框判定结果（`ok` / `旧图框` / `混用新旧图框` / `无图框块`；仅对应 R9，**严禁据此判 R14 或写入 `redlines[]`/`issues[]`**） |
 | `rule` | 机检口径说明（固定为 `R9：只判断图框块名为「泛微图框-2026新」`） |
 | `scale_limit` / `scale_tolerance` | 图框块插入缩放上限（默认 `30.0` 倍）与容差（默认 `0.05`）：**可以小，不能大**，`scale <= scale_limit + scale_tolerance` 合格；仅 A1 特批可放宽上限 |
 | `frame_scales` | 每页图框块 INSERT 的缩放：`[{page, scale, xscale, yscale, ok}]`，`scale = max(xscale, yscale)` |

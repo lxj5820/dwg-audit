@@ -14,7 +14,7 @@
 
 落到具体项上是这三条：
 
-- **A1（标准图框 `泛微图框-2026新`）**：仅核对图框块名是否为 `泛微图框-2026新`（不查模板日期）。若 `template.frame_state == "allowed"`（局部覆盖特批放行旧图框），A1 按特批口径评定、**不按 0 分重罚**，同时必须在 `scores[A].note` 说明特批放行旧图框并将对应 `override_id` 写入 `report.json.policy_overrides[]`。图框块插入缩放按 `template.frame_scales` / `scale_exceeded_pages` / `non_uniform_scale_pages` 提示：**等比放大超过 `scale_limit`（默认 30.0 倍）属 A1 扣分/人工复核项，不触发红线**；仅 `A1.max_frame_scale` 特批（限 `[30.0, 60.0]`）可放宽等比放大上限，`frame_state == "none"`（无图框块）与非等比缩放页绝不放行，放行时须将 `override_id` 写入 `report.json.policy_overrides[]`。
+- **A1（标准图框 `泛微图框-2026新`）**：仅核对图框块名是否为 `泛微图框-2026新`（不查模板日期）。若 `template.frame_state == "allowed"`（局部覆盖特批放行旧图框，含新旧混用且全部旧块已获特批），A1 按特批口径评定、**不按 0 分重罚**，同时必须在 `scores[A].note` 说明特批放行旧图框（写明 `template.old_frames` 中对应页与块）并将对应 `override_id` 写入 `report.json.policy_overrides[]`；`mixed` 未获特批时按未换图框处理。图框块插入缩放按 `template.frame_scales` / `scale_exceeded_pages` / `non_uniform_scale_pages` 提示：**等比放大超过 `scale_limit`（默认 30.0 倍）属 A1 扣分/人工复核项，不触发红线**；仅 `A1.max_frame_scale` 特批（限 `[30.0, 60.0]`）可放宽等比放大上限，`frame_state == "none"`（无图框块）与非等比缩放页绝不放行，放行时须将 `override_id` 写入 `report.json.policy_overrides[]`。
 - **A3（已停用）**：无法可靠识别哪块是客户原图，判它必然误伤。分值并入 A1/A2/A4：
   A1 8→10、A2 7→8、A4 5→7，A 组仍为 25 分。
 - **D 组**：只看图框内的标注体系（`dim_layers_frame` 与 `dim_layers_frame_override`），原图区那几百条 0 层旧标注不算。**不检查图内（立面图、结构图等各视图）说明文字/工艺标注之间相互重叠或压线**，不得因此扣 D3 分或写入 `issues[]`。

@@ -50,7 +50,7 @@ python tools/update_skill.py --check --manifest-url "https://raw.githubuserconte
 
 ```json
 {
-  "version": "2.4.2",
+  "version": "2.5.1",
   "update": {
     "manifest_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json",
     "channel": "stable",

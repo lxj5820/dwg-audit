@@ -1,10 +1,15 @@
-# dwg-audit 运行依赖（Python 3.10+）
+# dwg-audit 运行依赖（Python 3.10+；实测环境 CPython 3.13.14 / Windows 11）
 # 安装：pip install -r requirements.txt
 # 转换器（cadcraft / ODA）已在 vendor/ 内置，无需 pip 安装，也无需设环境变量。
+#
+# 版本约束依据（不拍脑袋锁版本）：
+#   下界 = 本机全量回归实际通过的版本（tests/run_regression.ps1，463+ 项断言）；
+#   上界 = 未验证的下一个大版本——跨大版本 API 兼容性没有测过，不预先承诺。
+#   升级任何依赖后跑一遍 tests/run_regression.ps1，通过再放宽对应下界。
 
-ezdxf
-olefile
-Pillow
+ezdxf>=1.4.5,<2      # addons.drawing(svg/Configuration)/Importer/bbox.Cache 按 1.4.5 实测
+olefile>=0.47,<1     # OleFileIO 复合文档流读取，0.47 实测
+Pillow>=13.0,<14     # DIB/BMP/EMF 预览解码，13.0.0 实测
 
 # 可选：仅当需要视觉复核（tools/visual_verify.py --auto）时才装
 # matplotlib

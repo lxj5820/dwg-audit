@@ -4082,10 +4082,16 @@ def test_v241_plain_text_title_block_cover_and_bottom_filter():
 # --------------------------------------------------------------------------
 # 用例 37-38 辅助：update_skill.py --auto 离线夹具构造与 CLI 断言
 # --------------------------------------------------------------------------
+# 更新链路夹具用的**测试专用**密钥对：只用来固定公钥与给离线云端清单签名，
+# 不是发布方正式密钥，禁止用于任何真实发布（正式密钥由发布方自行保管）。
+_UPD_TEST_PRIV_HEX = "640826f1bc9fe22a9069202499177cd5408dd64c50654f117551936d38a04b38"
+_UPD_TEST_PUB_B64 = "cd10LESmPehmb077Y7N6miJFqtSC0tXoRgFouX7q9VQ="
+
+
 def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
                           manifest_url=None, auto_update=True,
                           user_meta=None, extra_files=None, bundle_kind=None):
-    """在临时目录构造离线模拟的 skill 安装目录。"""
+    """在临时目录构造离线模拟的 skill 安装目录（固定测试公钥，走默认 required 验签策略）。"""
     from pathlib import Path
 
     install_dir = Path(parent) / name
@@ -4094,6 +4100,8 @@ def _upd_make_install_dir(parent, name="dwg-audit", version="2.4.1",
     update_cfg = {
         "auto_update": auto_update,
         "preserve": ["_user_meta.json"],
+        "verify": "required",
+        "public_key": _UPD_TEST_PUB_B64,
     }
     if manifest_url is not None:
         update_cfg["manifest_url"] = manifest_url
@@ -4134,7 +4142,8 @@ def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_fi
 
     zip_path = Path(zip_path)
     zip_path.parent.mkdir(parents=True, exist_ok=True)
-    update_cfg = {"auto_update": True, "preserve": ["_user_meta.json"]}
+    update_cfg = {"auto_update": True, "preserve": ["_user_meta.json"],
+                  "verify": "required", "public_key": _UPD_TEST_PUB_B64}
     if manifest_url is not None:
         update_cfg["manifest_url"] = manifest_url
     manifest = {
@@ -4159,9 +4168,11 @@ def _upd_make_release_zip(zip_path, version="2.4.2", manifest_url=None, extra_fi
 
 
 def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None,
-                               bundle_kind=None):
-    """写出本地 file:// 清单并返回其 file:// URI。"""
+                               bundle_kind=None, sign=True):
+    """写出本地 file:// 清单并返回其 file:// URI；默认用测试私钥签名（对应安装夹具固定的公钥）。"""
     from pathlib import Path
+
+    import manifest_crypto as mc
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -4177,6 +4188,8 @@ def _upd_write_remote_manifest(path, version, package_url, sha256="", extra=None
         obj["bundle"] = {"kind": bundle_kind}
     if extra:
         obj.update(extra)
+    if sign:
+        obj = mc.sign_manifest(obj, bytes.fromhex(_UPD_TEST_PRIV_HEX))
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     return path.resolve().as_uri()
 
@@ -5242,6 +5255,249 @@ def test_lite_auto_upgrade_to_full():
           and checked.get("local_bundle") == "lite" and checked.get("remote_bundle") == "full",
           "LITE-6 do_check 在 lite→full 同版本场景报告 available=True 与 bundle 字段",
           "checked=%r" % checked)
+
+
+# --------------------------------------------------------------------------
+# 本次补充：R9 逐插入/逐页判定、超过 80 页关键信息完整性、R2 长编号边界
+# --------------------------------------------------------------------------
+@case
+def test_r9_mixed_frame_per_insert_and_exemptions():
+    """R9：按实际图框插入判定全新/全旧/混用；未插入旧块不参与；显式特批须覆盖全部旧块并给出页/块。"""
+    NEW = audit.NEW_FRAME_BLOCK
+    OLD = "图框-泛微-赵诚1"
+    OLD_B = "图框-泛微-示例旧B"
+    STEP = 7000
+
+    def _doc(seq, extra_defined=(), customer=False):
+        doc = ezdxf.new("R2010")
+        doc.header["$INSUNITS"] = 4
+        if "W-图框" not in doc.layers:
+            doc.layers.add("W-图框")
+        for name in list(seq) + list(extra_defined):
+            if name and name not in doc.blocks:
+                blk = doc.blocks.new(name)
+                blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+        msp = doc.modelspace()
+        for i, name in enumerate(seq):
+            if name:
+                msp.add_blockref(name, (i * STEP, 0))
+        if customer:
+            _add_tb(msp, "客户姓名", "客户甲", 5400, 4000)
+        return doc
+
+    def _run_plain(name, seq, extra=()):
+        d = workdir(name)
+        doc = _doc(seq, extra_defined=extra)
+        write_pages(d, [(i * STEP, 0, i * STEP + PAGE_W, PAGE_H)
+                        for i in range(max(1, len([s for s in seq if s])))])
+        facts = analyze(doc, d)
+        with open(os.path.join(d, "facts_summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+        return facts, summary
+
+    def _run_ov(name, seq, extra, allow_blocks):
+        d = workdir(name)
+        doc = _doc(seq, extra_defined=extra, customer=True)
+        write_pages(d, [(i * STEP, 0, i * STEP + PAGE_W, PAGE_H) for i in range(len(seq))])
+        ov_dir = os.path.join(d, "overrides")
+        os.makedirs(ov_dir, exist_ok=True)
+        _write_json(os.path.join(ov_dir, "r9.json"), _ov_rule(
+            "OVR-R9-CASE", rules={"R9": {"allow_frame_blocks": list(allow_blocks)}}))
+        return _analyze_ov(doc, d, overrides_dir=ov_dir, as_of="2026-03-15")
+
+    # 全新（多页）：通过
+    f_new, s_new = _run_plain("r9-all-new", [NEW, NEW])
+    tpl = f_new.get("template") or {}
+    check(tpl.get("frame_state") == "new" and tpl.get("verdict") == "ok"
+          and tpl.get("using_new_frame") is True
+          and tpl.get("old_frames") == [] and tpl.get("old_frame_pages") == []
+          and tpl.get("old_frame_blocks") == []
+          and (s_new.get("template") or {}).get("frame_state") == "new",
+          "R9 全新多页：frame_state=new/verdict=ok，旧块列表为空",
+          "tpl=%r" % (tpl,))
+
+    # 全旧（多页）：命中并给出对应页和块
+    f_old, s_old = _run_plain("r9-all-old", [OLD, OLD])
+    tpl = f_old.get("template") or {}
+    check(tpl.get("frame_state") == "old" and tpl.get("verdict") == "旧图框"
+          and tpl.get("using_new_frame") is False
+          and tpl.get("old_frame_blocks") == [OLD]
+          and tpl.get("old_frame_pages") == [1, 2]
+          and len(tpl.get("old_frames") or []) == 2
+          and all(e.get("page") in (1, 2) and e.get("block") == OLD
+                  and e.get("allowed") is False for e in tpl.get("old_frames") or []),
+          "R9 全旧多页：frame_state=old/verdict=旧图框，old_frames 给出第 1、2 页与旧块名",
+          "tpl=%r" % (tpl,))
+    check((s_old.get("template") or {}).get("old_frame_pages") == [1, 2],
+          "R9 facts_summary.template 同步给出旧图框所在页", "sum_tpl=%r" % (s_old.get("template"),))
+
+    # 混用（新旧两种顺序）：不得因有新块整图通过
+    for label, seq, bad_pages in (("new-old", [NEW, OLD], [2]),
+                                  ("old-new", [OLD, NEW], [1])):
+        f_m, s_m = _run_plain("r9-mixed-" + label, seq)
+        tpl = f_m.get("template") or {}
+        check(tpl.get("frame_state") == "mixed" and tpl.get("verdict") == "混用新旧图框"
+              and tpl.get("verdict") != "ok" and tpl.get("using_new_frame") is False
+              and tpl.get("old_frame_blocks") == [OLD]
+              and tpl.get("old_frame_pages") == bad_pages
+              and [(e.get("page"), e.get("block")) for e in tpl.get("old_frames") or []]
+              == [(bad_pages[0], OLD)]
+              and (s_m.get("template") or {}).get("frame_state") == "mixed",
+              "R9 混用新旧图框（%s）：判 mixed/混用新旧图框，不整图通过，指出旧块在第 %d 页"
+              % (label, bad_pages[0]), "tpl=%r" % (tpl,))
+
+    # 旧块只在块表中定义、未实际插入：不参与 R9；只有定义没有插入时仍判无图框块
+    f_def, _ = _run_plain("r9-old-defined-not-inserted", [NEW], extra=(OLD,))
+    tpl = f_def.get("template") or {}
+    check(tpl.get("frame_state") == "new" and tpl.get("verdict") == "ok"
+          and tpl.get("old_frame_blocks") == [] and tpl.get("old_frame_pages") == [],
+          "R9 旧图框块仅在块表定义未插入：不触发 old/mixed，仍判 new/ok",
+          "tpl=%r" % (tpl,))
+    f_none, _ = _run_plain("r9-only-defined-no-insert", [None], extra=(NEW, OLD))
+    tpl = f_none.get("template") or {}
+    check(tpl.get("frame_state") == "none" and tpl.get("verdict") == "无图框块"
+          and tpl.get("old_frames") == [],
+          "R9 新旧图框块都只定义未插入：判 none/无图框块",
+          "tpl=%r" % (tpl,))
+
+    # 特例豁免：混用且全部旧块在 R9.allow_frame_blocks 内 → allowed，保留 raw mixed 与页/块留痕
+    f_al, s_al = _run_ov("r9-mixed-allowed", [NEW, OLD], (), [OLD])
+    tpl = f_al.get("template") or {}
+    effects = [e for o in (f_al.get("active_overrides") or [])
+               for e in (o.get("applied_effects") or []) if e.get("clause") == "R9"]
+    check(tpl.get("frame_state") == "allowed" and tpl.get("verdict") == "ok"
+          and tpl.get("raw_frame_state") == "mixed" and tpl.get("raw_verdict") == "混用新旧图框"
+          and tpl.get("raw_using_new_frame") is False and tpl.get("overridden") is True
+          and tpl.get("old_frame_pages") == [2]
+          and len(tpl.get("old_frames") or []) == 1
+          and tpl["old_frames"][0].get("allowed") is True
+          and "OVR-R9-CASE" in (tpl["old_frames"][0].get("override_ids") or [])
+          and len(effects) == 1 and effects[0].get("raw") == "mixed"
+          and OLD in (effects[0].get("detail") or ""),
+          "R9 混用特例豁免：全部旧块在白名单 → allowed/ok，保留 raw mixed 并标明旧块页/块及 override",
+          "tpl=%r effects=%r" % (tpl, effects))
+    check((s_al.get("template") or {}).get("frame_state") == "allowed"
+          and (s_al.get("template") or {}).get("raw_frame_state") == "mixed",
+          "R9 混用特例豁免：facts_summary 同步 allowed 与 raw mixed 双轨字段",
+          "sum_tpl=%r" % (s_al.get("template"),))
+
+    # 部分豁免：混用含两个旧块但只放行其一 → 不得放行
+    f_par, _ = _run_ov("r9-mixed-partial", [NEW, OLD, OLD_B], (), [OLD])
+    tpl = f_par.get("template") or {}
+    check(tpl.get("frame_state") == "mixed" and tpl.get("verdict") == "混用新旧图框"
+          and not tpl.get("overridden")
+          and tpl.get("old_frame_blocks") == sorted([OLD, OLD_B])
+          and tpl.get("old_frame_pages") == [2, 3]
+          and all(e.get("allowed") is False for e in tpl.get("old_frames") or []),
+          "R9 部分旧块特批（只放行 2 个旧块中的 1 个）：仍判 mixed，不放行，列出两旧块及第 2、3 页",
+          "tpl=%r" % (tpl,))
+
+    # 全旧且全部旧块在白名单 → 保持原有 allowed 行为
+    f_oa, _ = _run_ov("r9-old-allowed", [OLD, OLD], (), [OLD])
+    tpl = f_oa.get("template") or {}
+    check(tpl.get("frame_state") == "allowed" and tpl.get("verdict") == "ok"
+          and tpl.get("raw_frame_state") == "old" and tpl.get("raw_verdict") == "旧图框"
+          and all(e.get("allowed") is True for e in tpl.get("old_frames") or []),
+          "R9 全旧且全部在白名单：保持 allowed/ok 且 old_frames 标明各页已放行",
+          "tpl=%r" % (tpl,))
+
+    # 无图框块（仅定义未插入）即使配了 R9 白名单也永不放行
+    f_nov, _ = _run_ov("r9-none-allowed", [None], (NEW, OLD), [OLD])
+    tpl = f_nov.get("template") or {}
+    check(tpl.get("frame_state") == "none" and tpl.get("verdict") == "无图框块"
+          and not tpl.get("overridden"),
+          "R9 无图框插入时配了白名单也不放行（none 永不豁免）", "tpl=%r" % (tpl,))
+
+
+@case
+def test_key_info_pages_above_80_complete():
+    """超过 80 页时逐页关键信息不再静默清空：80 页与 81 页均逐页保留。"""
+    STEP = 7000
+    for n in (80, 81):
+        d = workdir("keyinfo-%d" % n)
+        doc = ezdxf.new("R2010")
+        doc.header["$INSUNITS"] = 4
+        if "W-图框" not in doc.layers:
+            doc.layers.add("W-图框")
+        blk = doc.blocks.new(audit.NEW_FRAME_BLOCK)
+        blk.add_lwpolyline([(0, 0), (PAGE_W, 0), (PAGE_W, PAGE_H), (0, PAGE_H)], close=True)
+        msp = doc.modelspace()
+        for i in range(n):
+            ox = i * STEP
+            msp.add_blockref(audit.NEW_FRAME_BLOCK, (ox, 0))
+            for txt, x, y in (("柜体：暖白多层", ox + 5400, 3600),
+                              ("图纸名称", ox + 5400, 3400),
+                              ("测试柜%d" % (i + 1), ox + 5650, 3400)):
+                t = msp.add_text(txt, height=50.0, dxfattribs={"layer": "W-图框"})
+                t.set_placement((x, y))
+        write_pages(d, [(i * STEP, 0, i * STEP + PAGE_W, PAGE_H) for i in range(n)])
+        out = os.path.join(d, "facts.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            audit.analyze(doc, os.path.join(d, "drawing.dxf"), out,
+                          pages_json=os.path.join(d, "img", "pages.json"), no_overrides=True)
+        with open(os.path.join(d, "facts_summary.json"), encoding="utf-8") as fh:
+            summary = json.load(fh)
+        kb = summary.get("key_info_by_page") or {}
+        expected_keys = [str(i) for i in range(1, n + 1)]
+        keys = sorted(kb, key=lambda x: int(x))
+        found_pages = sum(1 for v in kb.values()
+                          if ((v.get("柜体材料颜色") or {}).get("found") is True))
+        check(keys == expected_keys and found_pages == n,
+              "超过 80 页关键信息完整性（%d 页）：key_info_by_page 保留全部 %d 页且每页材料项 found=True"
+              % (n, n), "keys=%d missing=%r found=%d" % (len(keys), sorted(set(expected_keys) - set(keys))[:5], found_pages))
+
+
+@case
+def test_r2_phone_digit_boundaries():
+    """R2：连续长编号不得截取成手机号/座机；中文相邻、标点/连字符/斜杠分隔等原有合法号码照常命中。"""
+    d = workdir("r2-long-id")
+    doc = _new_frame_doc()
+    msp = doc.modelspace()
+    msp.add_blockref(audit.NEW_FRAME_BLOCK, (0, 0))
+    positives = [
+        ("联系人13800138000", "13800138000", "手机号"),
+        ("电话：13800138001，请拨打", "13800138001", "手机号"),
+        ("手机+86-13800138003", "13800138003", "手机号"),
+        ("座机：021-58881234；分机", "021-58881234", "座机"),
+        ("总机02158881235/值班", "02158881235", "座机"),
+    ]
+    negatives = [
+        "订单编号2026138001380001",
+        "长编号138001380001",
+        "1380013800012345",
+        "0215888123456789",
+        "021-588812345",
+        "000000000",
+    ]
+    for idx, (raw, _val, _kind) in enumerate(positives):
+        y = 3800 - idx * 180
+        _add_tb(msp, "联系电话", raw, 3600, y, dx=300)
+    for idx, raw in enumerate(negatives):
+        y = 2800 - idx * 180
+        _add_tb(msp, "联系电话", raw, 3600, y, dx=300)
+    write_pages(d, [(0, 0, PAGE_W, PAGE_H)])
+    facts = analyze(doc, d)
+    hits = facts.get("contact_hits") or []
+    got = {(c.get("raw"), c.get("value"), c.get("kind")) for c in hits}
+    missing = [p for p in positives if p not in got]
+    false_hits = [c for c in hits if c.get("raw") in negatives]
+    check(not missing,
+          "R2 合法号码在中文相邻/标点/连字符/斜杠分隔下照常命中（%d 例）" % len(positives),
+          "missing=%r hits=%r" % (missing, sorted(got)))
+    check(not false_hits,
+          "R2 连续长编号（订单号/12~16 位数字/超长座机）不再截取为手机号或座机（%d 例）" % len(negatives),
+          "false_hits=%r" % (false_hits,))
+    check(len(hits) == len(positives),
+          "R2 本组合成号码命中数恰为合法号码数 %d" % len(positives),
+          "hits_count=%d hits=%r" % (len(hits), hits))
+
+    # page_analysis 的手机号告警使用同一边界，不把长编号当手机号
+    import page_analysis as pa
+    check(pa.PHONE.search("联系人13800138000") is not None
+          and pa.PHONE.search("订单编号2026138001380001") is None
+          and pa.PHONE.search("1380013800012345") is None,
+          "page_analysis.PHONE 不把连续长编号识别为手机号，中文相邻仍识别",
+          "PHONE=%r" % (pa.PHONE.pattern,))
 
 
 # --------------------------------------------------------------------------

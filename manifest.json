@@ -1,7 +1,7 @@
 {
   "name": "dwg-audit",
-  "version": "2.5.0",
-  "updated": "2026-12-16",
+  "version": "2.5.1",
+  "updated": "2026-12-17",
   "description": "本地版本清单。update_skill.py 用 version 做本地版本基线。update.manifest_url 指向 GitHub 仓库 release/manifest.json（由 tools/publish_release.py 发版时自动回写）；check_on_start=true 且 auto_update=true 表示开工前跑 --auto 自动静默升级（含 .git 开发库保护与失败静默降级）。",
   "update": {
     "manifest_url": "https://raw.githubusercontent.com/lxj5820/dwg-audit/main/release/manifest.json",

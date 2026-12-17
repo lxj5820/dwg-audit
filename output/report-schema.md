@@ -110,6 +110,19 @@
 - 有值得肯定的做法（如用占位符规避电话）写进 `line`，别只列问题。
 
 
+## 对外脱敏输出（`--redact`，不改变 report.json 字段契约）
+
+- **选用方式**：默认命令输出内部完整版 `report.html`（含完整图页/附件/原文与顶部敏感提示），并自动维护工作目录 `SENSITIVE_NOTICE.txt`。需要对外分享时显式传 `--redact`：
+  ```bash
+  python workflow/report.py "<工作目录>" --redact --out "<输出>.html"   # 未给 --out 时默认写 report_redacted.html
+  python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<输出>.html" --single --redact
+  ```
+  `report.json` 无需新增字段；旧报告/旧 `facts.json` 仍可分别生成两类报告，页头「未记录」「纯规则」与审核模型标签逻辑保持不变。对外版跳过 `markup_issues.py`，不新增含原图的 marked 图。
+- **正文替换范围**：递归处理报告与页面分析中所有可见字符串，包括标题、文件名、摘要、红线证据、评分说明、问题 `where/problem/fix`、页注、人工复核、`policy_overrides[].approver/reason/title`、`overrides[]` 文本。替换已知敏感栏位值（客户/姓名/电话/手机/地址/订单/制图/审核等）、联系方式命中、订单编号、邮箱/证件号模式、图纸文件名及片段、审批人与非通用图纸原文；通用栏名/视图词不整词替换，避免破坏审核语义。所有替换只在内存副本进行，工作目录原文件不动。
+- **明确省略的部分**：原始矢量图页（SVG 中文字已转为轮廓路径，无法可靠逐字脱敏）、标注图、OLE 嵌入位图、复核截图与作废页缩略图全部省略，不内联也不外链；顶部「对外脱敏版」提示条列明省略数量与原因。保留审核模型标签、评分/红线/问题明细，以及由 `marks.json` bbox 与 `img/pages.json` 页框独立换算生成的空白问题位置示意图（只含页框与问题框，不含原图几何/文字）。
+- **安全边界与限制**：写出前对最终 HTML 自检（已知敏感词、手机/座机/邮箱/订单/证件号模式、`<img>`、`data:image/`、`base64,`、原始 `<path>`、原图文件名），有残留则拒绝写出并报错。脱敏不能保证识别自由文本中所有可识别信息；发送前须人工复核。完整版报告提示敏感信息与留存边界；本工具不自动删除、移动或改写原始记录。
+- **旧数据兼容**：不要求 `report.json` 增加字段；旧报告可默认输出完整版（新增敏感提示与工作目录提示），也可用 `--redact` 生成对外版。
+
 ## 扩展字段（可选 / 按需必填）
 
 - **`issues[].bbox` / `issues[].xy` / `issues[].marks`**：可直接透传精确 DXF 坐标或包围盒（如 `{"bbox": [x0, y0, x1, y1]}`），`auto_marks.py` 会优先按精确坐标画框，避免关键字模糊匹配。
@@ -118,3 +131,28 @@
   - **字段结构**：每项必填 `id`（非空字符串）、`clauses`（非空字符串或非空字符串列表，如 `["R9", "R16", "A1"]`）、`impact`（实际放宽影响说明）、`reason`（审批原因）、`approver`（审批人）、`expires_at`（严格 `YYYY-MM-DD` 日期）；可选 `title`（字符串）。
   - **强制留痕约束**：凡 `facts.json.active_overrides[]` 中存在 `applied_effects` 非空的条目（或 `cabinets.json[].override_ids` 非空），写 `report.json` 时**必须如实写入 `policy_overrides[]`**，并在 `report.json.line` 中显性注明「含 N 项特批口径放宽」。遗漏时 `validate_report.py` 默认报 warning，`--strict` 模式下直接阻断（error）。
   - ⚠️ **严禁双数组混用**：`overrides[]` **只记「视觉复核推翻机检结论」**，`policy_overrides[]` **只记「`standards/overrides/` 局部口径覆盖」**，两者在 `validate_report.py` 与 HTML 报告中严格分轨渲染与校验，绝不可互塞。
+- **审核模型声明（可选，不写则报告显示「未记录」）**：
+  - 报告顶部 `审核模型` 一行只使用可核实的来源，不猜测、也不使用报告生成器或开发助手的模型。
+  - 推荐在 `workflow/run_all.py` 或 `workflow/report.py` 用命令行显式传入（会写入 `<工作目录>/review_provenance.json`）：
+    ```bash
+    python workflow/run_all.py "<图纸.dxf>" "<工作目录>" --review-model "Example-Audit-Model" --review-version "2026-11"
+    python workflow/report.py "<工作目录>" --review-model "Example-Audit-Model" --review-version "2026-11"
+    # 多个模型重复传；外部审图结果文件用 --review-result；整份来源记录用 --review-provenance；纯规则机检用 --review-rule-only
+    python workflow/report.py "<工作目录>" --review-model "Example-Audit-Model" \
+      --review-result "external/visual_result.json"
+    ```
+    外部审图结果 JSON 只认明确返回字段：`{"model": "Example-Vision-2", "model_version": "3.1"}`（或 `model_name` / `models` 数组；也支持包在 `response`/`result`/`data` 下）。解析不到模型字段会报错，不猜。
+  - 也可在 `report.json` 的 `meta` 中声明（来源标注为「调用方声明」）：
+    ```json
+    "meta": {
+      "review_models": [
+        {"name": "Example-Audit-Model", "version": "2026-11"}
+      ]
+    }
+    ```
+    确认本次完全没有调用模型、仅按规则机检时写 `"review_mode": "rule_only"`（同时不得写 `review_models`），报告才显示「纯规则」。
+  - 直接渲染单个报告也可用 `python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<输出>.html" --single` 并带同样的 `--review-model / --review-result / --review-provenance / --review-rule-only` 参数（只作用于本次渲染并写入 `report_stamp.json`，不改写 `review_provenance.json`）。
+  - **来源记录绑定当前图纸**：`review_provenance.json` 记录 `source: {name, sha256}`（原始图纸名 + 内容哈希）。同一工作目录换图后，旧图模型记录不再沿用；新图未声明模型时写入 `mode: "unrecorded"`，报告显示「未记录」，有新声明或外部返回则按本次来源显示。同一张图有效 `--resume` 仍复用产物并保留该图已记录模型；带 `run_manifest.json` 的目录中未绑定图纸的旧记录或绑定到其他图纸的记录会被忽略并给出提示。
+  - 报告顶部标签会区分 `调用方声明` 与 `外部返回`（外部结果 origin=returned），多个模型逐个列出并显示已有版本信息；`report.html`（多文件）与 `--single` 单文件使用同一段顶部来源标签。
+  - 换审核模型或换图后，若 `report.json` 内容未变化（仍是上次判定），`workflow/report.py` / `tools/build_html.py` 会拒绝重建报告，避免把旧判定标成新模型/新图纸；被拒绝时不会先写来源文件，现有来源、旧报告与来源戳保持不变，下一次无参数重试仍按原模型成功。请让当前审核模型重新判定并更新 `report.json`；确认结论仍适用、只是更正/补录模型记录时才加 `--allow-stale-report`。
+  - 旧报告没有上述字段且工作目录没有 `review_provenance.json` 时，报告顶部明确显示「审核模型：未记录」。

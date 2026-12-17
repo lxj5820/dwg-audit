@@ -12,9 +12,21 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>"
 python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --engine cadcraft   # 强制 cadcraft
 python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --engine oda        # 强制 ODA
 python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          # 不剥离负载（只给看图用）
+# 记录本次审核模型（写入 review_provenance.json，报告顶部显示「审核模型」；可重复传多个模型）
+python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --review-model "Example-Audit-Model" --review-version "2026-11"
+python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --review-model "Example-Audit-Model" --review-result "external/visual_result.json"
+python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --review-rule-only   # 明确纯规则机检、未调用模型
 ```
 自动完成六步：DWG→DXF（**含 OLE 抽取**）、逐页矢量图（`img/`）、叉号检测（`voids.json`）、`facts.json` 要素抽取、
 `pages_analysis.json` + `cabinets.json`、OLE 回贴。
+
+**`--resume` 的运行记录**：工作目录会写 `run_manifest.json`，逐步记录输入哈希、有效参数、相关上游产物哈希和技能/脚本版本；
+只有指纹与产物哈希全部一致才跳过该步。旧工作目录没有清单或清单损坏时不会按「文件存在」复用，全部重跑；
+换图、换 `--hw` / `--overrides-dir` / `--no-overrides` / `--as-of` 或工具/技能版本变化都只重跑受影响步骤及其下游；
+`tools/text_metrics.py`（实际字形度量的共享模块）也计入渲染与事实提取步骤的代码版本哈希，变更时对应步骤失效重跑。
+换审核模型时事实产物可按指纹复用，但旧 `report.json` / `report.html` 不得沿用：`report.py` / `build_html.py` 默认拒绝把未变化的旧报告标成新模型或新图纸；被拒绝的模型变更不会写入来源记录。
+
+**换图与来源隔离**：`review_provenance.json` 绑定已处理图纸的名称与原始内容哈希（`source`）。同一工作目录换图后旧模型记录不再沿用；新图未声明模型时来源写为 `unrecorded` 并显示「未记录」，同图有效 `--resume` 仍复用产物并保留该图已记录模型；新声明或外部返回按本次来源显示。带 `run_manifest.json` 的目录中未绑定图纸或绑定到其他图纸的旧来源记录会被忽略。
 
 输出目录结构：
 
@@ -132,11 +144,19 @@ python workflow/run_all.py "<图纸.dwg>" "<工作目录>" --keep-ole          #
 
 ```bash
 python workflow/report.py "<工作目录>" --out "<输出>.html"
+# 对外分享：明确生成脱敏版（缺省写 <工作目录>/report_redacted.html，不覆盖完整版）
+python workflow/report.py "<工作目录>" --redact --out "<输出>.html"
+# 推荐同时声明本次审核模型（写入 review_provenance.json，报告顶部「审核模型」显示模型名/版本/来源）
+python workflow/report.py "<工作目录>" --out "<输出>.html" --review-model "Example-Audit-Model" --review-version "2026-11"
+python workflow/report.py "<工作目录>" --out "<输出>.html" --review-model "Example-Audit-Model" --review-result "external/visual_result.json"
+python workflow/report.py "<工作目录>" --out "<输出>.html" --review-rule-only
 ```
 
 它会依次做三件事：`auto_marks.py` 从 `issues[]` 反推图面位置 → `markup_issues.py` 画框 →
 `build_html.py` 出报告。锚点挑选顺序：issue 自带的 `anchor` → problem 里引号包住的值 →
 手机号 → 条款对应的栏名 → 信息栏兜底栏名（制图/审核/日期）。
+
+**审核模型标签**：顶部显示可核实的来源，区分「调用方声明」（`--review-model` / `report.json.meta.review_models`）与「外部返回」（`--review-result` 解析到的模型字段）；可重复传多个模型，逐个列出并带已有版本。未声明且当前图纸无记录时显示「未记录」，只有明确 `--review-rule-only` 或 `meta.review_mode: "rule_only"` 才显示「纯规则」。报告生成器/开发助手的模型不会被自动写入。换模型或换图但 `report.json` 未重新判定时会被拒绝（提示先重新判定，或显式 `--allow-stale-report` 确认只是更正标签）；拒绝不污染现有来源，无参数重试仍正常。
 
 **挑不到锚点的条目不标**，不猜坐标——标错位置比不标更糟。要手工微调就改 `marks.json`
 再单独跑 `markup_issues.py`，格式见下。
@@ -175,12 +195,21 @@ python tools/markup_issues.py "<工作目录>"
 ### 6. 生成报告
 
 ```bash
+# 默认：内部完整版（含完整图页/附件/原文；顶部有敏感信息提示）
 python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<工作目录>/report.html"
 python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<工作目录>/report.html" --single
+# 明确可选：对外脱敏版（省略原图页/标注图/OLE/复核截图，正文替换敏感值，保留模型标签与位置示意）
+python workflow/report.py "<工作目录>" --redact --out "<工作目录>/report_redacted.html"
+python tools/build_html.py "<工作目录>" "<工作目录>/report.json" "<输出>.html" --single --redact
 ```
 
 **默认给单文件**（`--single`）：全部矢量图与嵌入图以 data URI 内联，产物是一个自包含 HTML，
 发给别人不用带 `img/`、`ole/` 目录，双击即看。不带 `--single` 时才用相对路径引用（适合本地反复改图重看）。
+
+**内部完整版与对外脱敏版**：
+- 默认仍是内部完整版，不改旧命令行为；顶部新增「敏感信息提示」，工作目录含原文时由 `run_all.py` / `report.py` / `build_html.py` 写入 `SENSITIVE_NOTICE.txt`，说明留存边界与脱敏入口，**不自动删除或改写原图与原始记录**。
+- 对外脱敏版必须显式加 `--redact`。正文替换敏感栏位值（客户/联系人/电话/地址/订单/制图审核等）、联系方式/订单号/证件号/邮箱、文件标识、审批人与非通用图纸原文；原图矢量页（文字已转成轮廓路径）、标注图、OLE 位图、复核截图无法可靠脱敏，全部省略并在报告顶部提示，不改写工作目录里的原文件。保留审核模型标签、评分/红线/问题表与按 `marks.json`+页框生成的空白问题位置示意；写出前对最终 HTML 做残留自检（敏感词、号码、图片/base64/矢量路径、原图文件名），不通过则不写出。
+- 对外版不运行 `markup_issues.py`（避免只输出对外报告时额外写 marked 图），`marks.json` 可由 `auto_marks.py` 生成位置示意；正文脱敏无法保证覆盖所有自由文本，发送前仍需人工复核。
 
 单文件的体积控制：位图按 `ole_overlay.py --thumb-px 1200` 压成 JPEG 缩略图（默认已开），
 一张 11MB 级橱柜图实测产出约 11MB——三套配色的矢量图占大头，位图只占 1MB 左右。
@@ -252,7 +281,8 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 - **ATTRIB 必须读**：块属性值（`INSERT.attribs`）常存着视图标题（如「a剖面图」）和信息栏值。`txt_of()` 若不认 `ATTRIB`，这些文字会被整条丢弃 —— 曾因此把 13 页都有的剖面图判成「全缺侧视」，误发 R6 红线。
 - **信息栏配对会错行**：`title_block` 按坐标猜，实测把「订单编号」配成了下一栏的「图特」，把空的读成有值。判 R13 的四个字段前，用 `texts` 复核该栏附近的原文，别只信配对结果。
 - **信息栏的值藏在 ATTDEF 里**：有的模板把填写内容写进 ATTDEF 的 tag（组码 2），组码 1 只是栏名。只读 text 会把「图纸名称 = 入户鞋柜」读成空，进而误判 R13。`audit.py` 已同时采集 tag，遇到「图纸名称/订单编号为空」时先用 `texts` 复核一遍。
-- **中文变方框**：原图文字样式多指向 SHX 或空字体。`render_pages.py` 已统一改 `simhei.ttf` 并清空 `bigfont`，不要绕过。
+- **字体必须按声明渲染**：`render_pages.py` 不再统一改 `simhei.ttf` / 清空 `bigfont`，而是由 `text_fonts.py` 按原样式字体解析：TTF/TTC 用原文件，SHX 用真实笔画字形，`font + bigfont` 按 CAD 规则混合渲染中文（如 `gbenor.shx + gbcbig.shx`、`tssdeng.shx + hztxt.shx`）。字体目录自动找本机 CAD Fonts + `DWG_AUDIT_FONT_DIRS` + 图纸目录，找不到声明字体才回退并在 `pages.json.font_warnings` 记录；不要改回统一黑体。
+- **分页放大发糊**：ezdxf 产出的是矢量 SVG，发糊来自报告缩放曾用 CSS `transform: scale()` + `will-change: transform` 把整层当位图放大。`build_html.py` 现改为放大时设置 `.stage` 的 width/height 布局尺寸并仅做平移，让浏览器按矢量重绘；改动缩放逻辑时不要恢复 `scale()` 缩放整层。
 - **线条发灰**：ezdxf 的 viewBox 宽约 100 万单位，原始 `stroke-width` 换算后是亚像素。`themes.py` 用 `non-scaling-stroke` 锁成屏幕固定 px，不要改成乘系数。
 - **分页切丢内容**：图框块 bbox 只覆盖信息栏时（块名可能是 `WRRW`、`1212` 这类乱码），自动分页会把内容裁掉。改用 `--frames` 手工给矩形。
 - **整图入每页导致 5–9MB/页**：必须按页框裁剪实体，`render_pages.py` 已做，别直接渲染整图。
@@ -284,7 +314,7 @@ python tools/ole_overlay.py "<工作目录>" --embed         # 把位图塞进 S
 - **R2 联系方式**：只禁止客户及客户方设计师，只读 `contact_hits[]`（图框内且已排作废页）；制图/绘图栏等我方署名（`allowed: true`）完全放行不扣分。
 - **R5 一框多柜**：允许同柜多面同页（不判 R5、不扣 A2），仅跨柜同框未拆分命中 R5。
 - **R6 视图完整性（按图纸名称跨页合并）**：读 `cabinets.json` 的 `required`/`missing`/`complete`；门图 ≡ 立面图，取消「剖面代侧视」（不以 `side_ok`/`side_source` 替代判定）；无图纸名称页统一归入 `unassigned_pages`（`judgeable: false`，按 R13/C2 处置不重复判 R6）；缺视图命中 R6/R7 时不在 B 组重复扣分。
-- **R9 / R10 / R13 / R15 / R16（R8、R14 已停用）**：R9 仅核对图框块名是否为 `泛微图框-2026新`（`frame_state` 为 `new` 或特批 `allowed` 通过）；图框仅审核右侧信息栏（底部固定栏与左侧边框不审）；R10 同查 `dim_layers_frame` 与 `dim_layers_frame_override`（防剔除放行层后空数组误判）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（五金只核厂家/名称，`match_by: "override"` 放行须留痕，`hints` 仅提示不判红，不强求规格，客户自备直接放行，设计信息栏允许空白）。
+- **R9 / R10 / R13 / R15 / R16（R8、R14 已停用）**：R9 仅核对实际插入的图框块名是否为 `泛微图框-2026新`（`frame_state` 为 `new` 或全部旧块获特批的 `allowed` 通过；`old`、`mixed` 新旧混用、`none` 均命中，不得因混用中有新框整图通过，页/块见 `template.old_frames` / `old_frame_pages` / `old_frame_blocks`）；图框仅审核右侧信息栏（底部固定栏与左侧边框不审）；R10 同查 `dim_layers_frame` 与 `dim_layers_frame_override`（防剔除放行层后空数组误判）；R13 订单号/订单编号逐页读 `order_no`（`ZD-`/`BJ-` + 6 位数字）；R15/R16 读 `key_info`（`facts_summary.key_info_by_page` 任意页数均逐页完整保留，不再按 80 页阈值整批省略；五金只核厂家/名称，`match_by: "override"` 放行须留痕，`hints` 仅提示不判红，不强求规格，客户自备直接放行，设计信息栏允许空白）。
 - **E 组（E1 字高审核已停用，5 分重分配为 E2=1 / E3=2 / E4=2）**：不再审核字高 <60；E2 打印样式查 PDF，未提供按 50% 计。
 - **局部口径覆盖（`standards/overrides/`）**：有效白名单为 `R9`/`R13`/`R16`/`R6`/`R10` + `notes_for_reviewer`（旧配置中的 `R14`/`E1` 平滑忽略并报 `deprecated_rule`/`deprecated_only` warning）；凡 `active_overrides[]` 含非空 `applied_effects`（或 `cabinets[].override_ids` 非空），写 `report.json` 时必须披露到 `policy_overrides[]`（与视觉复核 `overrides[]` 严格分轨）并在 `line` 注明放宽项数；治理边界见 `standards/README.md`。
 

@@ -1,5 +1,24 @@
 # 版本记录
 
+## 2.5.1 — 2026-12-17 六项优化、分页矢量与原字体、报告显示 AI 模型、中文读回编码与回归解释器改进（全量回归 **13 个用例文件全过**，0 失败）：
+
+- **新特性 · 报告显示 AI 模型**（`tools/review_meta.py`、`tools/build_html.py`）：页头「审核模型」标签与统计条「AI 模型」chip 同源展示，区分调用方声明、外部返回、纯规则与未记录；来源绑定图纸名称与内容 SHA-256，无记录显示「未记录」、绝不冒用开发助手模型。`tests/test_report_model.py`（59 项）、`tests/test_model_source_isolation.py`（51 项）。
+- **新特性 · 分页矢量放大清晰**（`tools/build_html.py`、`tools/render_pages.py`）：报告缩放由整层 CSS `transform: scale()` 放大位图，改为按目标尺寸调整舞台宽高让浏览器重绘 SVG，`transform` 仅平移；移除缩放层 GPU 位图缓存。`tests/test_report_marker_scale.py`（16 项）验证 1.0/1.3/2.5/8.0 倍下标注框定位不变。
+- **新特性 · 原始字体渲染**（`tools/text_fonts.py`、`tools/render_pages.py`、`tools/text_metrics.py`）：按图纸样式声明的 TTF/TTC 与真实 SHX 笔画（含 bigfont）渲染，支持 `DWG_AUDIT_FONT_DIRS` 字体目录，缺字体才回退并在 `pages.json.font_warnings` 留痕；修复无扩展名字体名误判为 SHX 导致宋体/微软雅黑/楷体/新宋体错误回退的问题；渲染与标注框度量共享字体解析。真实 R2007/R2004 图纸已验证。`tests/test_vector_fonts.py`（29 项）。
+- **新特性 · 标注框真实字形定位**（`tools/text_metrics.py`、`tools/auto_marks.py`）：依据实际渲染字形轮廓与块变换计算文字及逐行外框，修复嵌套块、旋转文字、多行 MTEXT、重复文字、页边归页、去重、越界裁剪与编号遮挡；验收标准为字形面积与采样点覆盖均不低于 0.99、紧贴度 1.0–2.5。`tests/test_annotation_location.py`（16 项）、`tests/test_annotation_render_glyph.py`（13 目标/30 检查）。
+- **改进 · R9 图框、超过 80 页与 R2**（`tools/audit.py`、`tools/overrides.py`、`standards/`、`output/report-schema.md`）：R9 按模型空间图框插入区分 new/old/mixed/none 并记录旧块和所在页，混用不再整图通过；超过 80 页时 `key_info_by_page` 完整保留每页关键信息；R2 联系方式正则增加数字边界，长编号不再误报为手机号/座机。`tests/test_regression.py`（463 项）。
+- **新特性 · 报告隐私与脱敏**（`tools/report_privacy.py`、`tools/build_html.py`、`output/`）：新增 `--redact` 独立对外脱敏报告，默认保留内部完整版与原始记录，写出前检查敏感值、联系方式、图片、base64、路径与文件名残留，附 `SENSITIVE_NOTICE.txt`。`tests/test_report_privacy.py`（44 项）。
+- **新特性 · 模型来源绑定与续跑**（`tools/run_manifest.py`、`tools/review_meta.py`、`workflow/run_all.py`）：六步运行清单按输入/参数/版本/输出指纹追踪，换图/换规则/换参数/换模型或产物被修改时按需使相关步骤与下游失效；来源文件绑定图纸名称与 SHA-256，防止换图继承旧模型，过期报告默认拒绝重建。`tests/test_resume_manifest.py`（65 项）。
+- **新特性 · 更新与发布安全**（`tools/manifest_crypto.py`、`tools/update_skill.py`、`tools/publish_release.py`、`docs/UPDATE_SECURITY.md`）：Ed25519 清单签名与验签、防版本回退、下载与解压资源上限、失败保护、HTTPS 证书校验与自定义 CA、`--pubkey` 固定公钥；默认严格策略，未签名或不可信来源拒绝自动更新。正式生产签名密钥尚未落实。`tests/test_update_security.py`（100 项）。
+- **改进 · 性能、转换器与自动回归**（`tools/dwg2dxf.py`、`tools/ole.py`、`tests/bench_memory.py`、`tests/run_regression.ps1`、`.github/workflows/windows-regression.yml`）：OLE/ACIS 清理与 Unicode 规范化流式处理，渲染内存感知并发限制，DXF 编码按 `$ACADVER` 与内容选择；新增 Windows 回归脚本、依赖约束与 GitHub Actions 工作流。多个处理步骤峰值内存明显下降。`tests/test_dwg2dxf_resource.py`（108 项）。
+- **修复 · DXF 中文读回乱码**（`tools/dwg2dxf.py`，返修）：`_normalize_unicode` 编码分派由「无脑 GBK+ANSI_936」改为以真实文件头 `$ACADVER` 分派（实测 ezdxf 1.4.5 读回规则）：
+  - AC1021+（R2007 起，含 R2010=AC1024 / R2013=AC1027）一律按 UTF-8 读回、无视 `$DWGCODEPAGE`：`\U+` 转义解为 UTF-8 字节、原始字节非 UTF-8 的按 GBK 转码、codepage 归 `ANSI_65001`；
+  - 老版本（如 R2000=AC1015）按 `$DWGCODEPAGE` 读回：`\U+` 解为 GBK 字节、混排 UTF-8 中文转码 GBK、codepage 归 `ANSI_936`；原始字节本身非 UTF-8（已是合法 GBK 形态）原样保留；
+  - `\u+` 小写转义一并解码（扫描与 sub 判定统一，`re.IGNORECASE`）；两遍流式（内存 O 单行）与「无改动不落盘」语义不变。
+  - 新增 `tests/test_dwg2dxf_normalize_readback.py`（53 项）：四版本真实 `$ACADVER` 头核实 + 纯转义/混排/已有中文/GBK 自愈/合法老文件不动，全部重新 `ezdxf.readfile` 验证读回文本。
+- **改进 · 回归解释器选择**（`tests/run_regression.ps1`，返修）：优先级 `-Python` > `DWG_AUDIT_PYTHON` > 自动探测（PATH `py/python/python3` → 注册表 PythonCore → 常见安装目录含 `.workbuddy`），逐候选 `python -c "import sys"` 实测；按路径跳过 `%LOCALAPPDATA%\Microsoft\WindowsApps` 占位符别名（不执行、防商店弹窗）；找不到解释器输出 `[no-python]` + 三选一操作提示并 `exit 1`；头部行输出 `[source=arg|env|auto]`；不安装、不改系统环境、不写死用户名。新增 `tests/test_regression_runner.py`（25 项）。
+- **文档与版本同步**（`SKILL.md`、`docs/USER_GUIDE.md`、`manifest.json`、`workflow/MAINTAIN.md`）：版本号统一升至 `2.5.1`，`updated` 为 `2026-12-17`，补记统计条「AI 模型」chip 说明；修复打包排除规则，避免 `.pytest_cache` 与运行产物进入安装包。
+
 ## 2.5.0 — 2026-12-16三视图总体尺寸核对升级、图框插入缩放特批与 lite 自动换完整版（回归测试 **406 → 445 项**，+39 项）：
 
 - **口径升级 · R17 三视图总体尺寸核对**（`tools/audit.py`、`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`）：

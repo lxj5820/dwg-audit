@@ -134,49 +134,75 @@ def est_height(t, bb):
     return w / coef if coef > 0 and w > 0 else 0.0
 
 
-def match_line_box(t, query, pad=0):
-    """多行 MTEXT 命中的是其中一行时，只框这一行（避免整块 bbox 罩住整栏）。
+def _rotate_box(box, ox, oy, degrees):
+    """矩形绕 (ox, oy) 旋转后的轴对齐外框。"""
+    x0, y0, x1, y1 = box
+    rad = math.radians(float(degrees or 0.0))
+    c, s = math.cos(rad), math.sin(rad)
+    xs, ys = [], []
+    for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        dx, dy = x - ox, y - oy
+        xs.append(ox + dx * c - dy * s)
+        ys.append(oy + dx * s + dy * c)
+    return [min(xs), min(ys), max(xs), max(ys)]
 
-    返回 (box, 行文本)；query 不是某一行的子串时返回 (None, None)，由调用方退回整块。
+
+def match_line_boxes(t, query, pad=0):
+    """多行 MTEXT 命中的所有行：返回 [(行框, 行文本), ...]。
+
+    同一锚点在一段多行文字里出现多次（例如两行设计信息都含品牌名）时，全部返回，
+    不再只取第一行。query 不是某一行子串时返回空列表，由调用方退回整块外框。
     """
     lines = t.get("mt_lines") or []
     nq = norm(query or "")
     if not lines or not nq:
-        return None, None
+        return []
+    out = []
     for ln in lines:
         nt = norm(ln.get("t") or "")
         if nt and len(nq) >= 2 and nq in nt:
             bb = ln.get("bbox") or []
             if len(bb) == 4:
-                return ([bb[0] - pad * 0.35, bb[1] - pad * 0.15,
-                         bb[2] + pad * 0.35, bb[3] + pad * 0.15], ln.get("t"))
-    return None, None
+                out.append(([bb[0] - pad * 0.35, bb[1] - pad * 0.15,
+                             bb[2] + pad * 0.35, bb[3] + pad * 0.15], ln.get("t")))
+    return out
+
+
+def match_line_box(t, query, pad=0):
+    """兼容旧接口：只返回第一条命中的行框。"""
+    hits = match_line_boxes(t, query, pad)
+    return hits[0] if hits else (None, None)
 
 
 def text_box(t, pad=0):
-    """一条文字的外框（模型坐标）。facts 的 bbox 宽度可信，高度常把行距算进去（实测 3 倍字高），
-    所以高度回到字高，围绕 bbox 中心取 1.24 倍；块属性的字高是块内单位，bbox 高度可信则不缩。"""
+    """一条文字的外框（模型坐标）。
+
+    facts.json 的 bbox 已经是世界坐标下的精确轴对齐外框（含旋转、嵌套块矩阵、
+    均匀/非均匀缩放与页边裁切前坐标），不再按字高把较高的框强行压扁；旧逻辑会把
+    竖排 90°、45° 旋转块内文字和整块多行 MTEXT 截成中间一条。
+    """
     bb = t.get("bbox")
-    if bb and len(bb) == 4:
-        th = t.get("h") or 0
-        bh = bb[3] - bb[1]
-        if th and bh > th * 1.6:
-            he = est_height(t, bb)
-            if not he or bh > he * 1.5:          # 不是缩放属性，是行距撑高了
-                cy = (bb[1] + bb[3]) / 2.0
-                half = th * 0.62
-                bb = [bb[0], cy - half, bb[2], cy + half]
+    if bb and len(bb) == 4 and bb[2] > bb[0] and bb[3] > bb[1]:
         return [bb[0] - pad * 0.35, bb[1] - pad * 0.15, bb[2] + pad * 0.35, bb[3] + pad * 0.15]
     h = t.get("h") or 0
     w = text_width(t.get("t") or "", h) if h else max(len(t.get("t") or "") * 120, 240)
     x0, y0 = anchor_corner(t, w, h)
-    py = h * 0.18
-    return [x0 - pad, y0 - py, x0 + w + pad, y0 + h + py]
+    raw = [x0, y0 - h * 0.18, x0 + w, y0 + h * 1.18]
+    rot = t.get("rotation")
+    if _num(rot) and abs(float(rot)) > 1e-6:
+        raw = _rotate_box(raw, t.get("x", 0), t.get("y", 0), rot)
+    return [raw[0] - pad, raw[1] - pad * 0.15, raw[2] + pad, raw[3] + pad * 0.15]
 
 
 def clip_box(b, page_box):
-    x0, y0, x1, y1 = page_box
-    return [max(b[0], x0), max(b[1], y0), min(b[2], x1), min(b[3], y1)]
+    """把框夹到页框内；完全在页外或退化成零面积时返回 None，绝不产出反向框。"""
+    if not b or len(b) != 4 or not page_box:
+        return None
+    out = [max(b[0], page_box[0]), max(b[1], page_box[1]),
+           min(b[2], page_box[2]), min(b[3], page_box[3])]
+    if out[2] <= out[0] or out[3] <= out[1]:
+        return None
+    return out
 
 
 class Locator(object):
@@ -258,8 +284,9 @@ class Locator(object):
                 continue
             if self.is_label(i, p):
                 continue
+            # 只按「匹配质量 + 是否右侧信息栏」分层；字高/字号只用于展示，不参与淘汰，
+            # 否则同一文字排版成两种字号时会静默丢掉较小的一处（同页重复文字只标一个）。
             score = (4 if s == n else 0) + (2 if right_bias and self.in_right_block(i, p) else 0)
-            score += min(h or 0, 100) / 100.0
             out.append((i, score))
         return out
 
@@ -446,7 +473,23 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
             "desc": "；".join(x for x in (it.get("fix"),) if x)[:80],
         }
         placed = {}                      # page → [(bbox, 显示文字, via)]
-        why = None
+        failure = None
+
+        def append_text_hit(pg, text_index, needle, via):
+            """把一条文字命中加入本页；多行 MTEXT 命中的所有行分别成框。"""
+            line_hits = match_line_boxes(loc.texts[text_index], needle, pad)
+            if line_hits:
+                pairs = [(box, label, "line") for box, label in line_hits]
+            else:
+                pairs = [(text_box(loc.texts[text_index], pad), loc.texts[text_index].get("t"), via)]
+            existing = placed.get(pg) or []
+            if len(existing) + len(pairs) > MAX_PER_PAGE:
+                return False
+            if pg in placed:
+                existing.extend(pairs)
+            else:
+                placed[pg] = list(pairs)
+            return True
 
         # 1. 精确坐标：marks[] / bbox / xy
         for m in (it.get("marks") or []) if isinstance(it.get("marks"), list) else []:
@@ -457,11 +500,21 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
                 continue
             pg = m.get("page") if isinstance(m.get("page"), int) else (pages[0] if len(pages) == 1 else None)
             if pg is None:
-                pg = _page_of_box(b or [pt[0], pt[1], pt[0], pt[1]], loc.page_boxes) or pages[0]
+                pg = _page_of_box(b or [pt[0], pt[1], pt[0], pt[1]], loc.page_boxes)
+                if pg is None:
+                    failure = failure or "精确坐标框不在任何页框内"
+                    continue
             if pg in skip_pages:
                 continue
             pb = loc.page_box(pg)
-            box = clip_box(b, pb) if (b and pb) else (b or loc.point_box(pg, pt[0], pt[1])[0])
+            if b:
+                box = clip_box(b, pb) if pb else b
+            else:
+                box = loc.point_box(pg, pt[0], pt[1])[0]
+                box = clip_box(box, pb) if pb else box
+            if not box:
+                failure = failure or "精确坐标框完全落在第%d页之外" % pg
+                continue
             placed.setdefault(pg, []).append((box, m.get("label") or "", "bbox"))
         b0, p0 = _as_box(it.get("bbox")), _as_point(it.get("xy") or it.get("point"))
         if (b0 or p0) and not placed:
@@ -470,9 +523,15 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
                 if b0:
                     if pb and not _boxes_overlap(b0, pb):
                         continue
-                    placed.setdefault(pg, []).append((clip_box(b0, pb) if pb else b0, "", "bbox"))
+                    box = clip_box(b0, pb) if pb else b0
+                    if not box:
+                        continue
+                    placed.setdefault(pg, []).append((box, "", "bbox"))
                 else:
-                    placed.setdefault(pg, []).append((loc.point_box(pg, p0[0], p0[1])[0], "", "xy"))
+                    box = loc.point_box(pg, p0[0], p0[1])[0]
+                    box = clip_box(box, pb) if pb else box
+                    if box:
+                        placed.setdefault(pg, []).append((box, "", "xy"))
 
         # 2. 显式 anchor（栏名不接受：只认具体值或正文文字）
         if not placed:
@@ -481,17 +540,15 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
                 max_h = 60 if ck == "E1" else None
                 res = _match_pages(loc, pages, a, exact=bool(it.get("exact")), max_h=max_h)
                 if res.get("too_many"):
-                    why = "锚点「%s」命中超过 %d 处，视为通用词，不画" % (a, MAX_SPLIT)
+                    failure = "锚点「%s」命中超过 %d 处，视为通用词，不画" % (a, MAX_SPLIT)
                 elif res.get("hits"):
                     for pg, idxs in res["hits"].items():
                         for i in idxs:
-                            lb, lt = match_line_box(loc.texts[i], a, pad)
-                            if lb:
-                                placed.setdefault(pg, []).append((lb, lt, "line"))
-                            else:
-                                placed.setdefault(pg, []).append((text_box(loc.texts[i], pad), loc.texts[i].get("t"), "anchor"))
+                            if not append_text_hit(pg, i, a, "anchor"):
+                                failure = "第%d页锚点「%s」命中行数超过 %d，不画" % (pg, a, MAX_PER_PAGE)
+                                break
                 else:
-                    why = "锚点「%s」在该页找不到（或只命中栏名/固定模板）" % a
+                    failure = "锚点「%s」在该页找不到（或只命中栏名/固定模板）" % a
 
         # 3. 引号值 / 手机号：problem 里举的每个错值都框（每个值各算一处锚点）
         if not placed:
@@ -502,24 +559,22 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
                     break
                 res = _match_pages(loc, pages, c, max_h=max_h, right_bias=right_bias)
                 if res.get("too_many"):
-                    why = "「%s」命中超过 %d 处，视为通用词，不画" % (c, MAX_SPLIT)
+                    failure = "「%s」命中超过 %d 处，视为通用词，不画" % (c, MAX_SPLIT)
                     continue
                 for pg, idxs in res["hits"].items():
-                    for i in idxs[:MAX_PER_PAGE - len(placed.get(pg, []))]:
-                        lb, lt = match_line_box(loc.texts[i], c, pad)
-                        if lb:
-                            placed.setdefault(pg, []).append((lb, lt, "line"))
-                        else:
-                            placed.setdefault(pg, []).append((text_box(loc.texts[i], pad), loc.texts[i].get("t"), "quote"))
+                    room = MAX_PER_PAGE - len(placed.get(pg, []))
+                    for i in idxs[:max(room, 0)]:
+                        if not append_text_hit(pg, i, c, "quote"):
+                            break
             if not placed:
-                why = why or "引号值在该页找不到"
+                failure = failure or "引号值在该页找不到"
 
         # 3b. 小字类（E1）没引用具体文字：把正文里字高 <60 的文字各框一个；太多就让人引用
         if not placed and ck == "E1":
             for pg in pages:
                 small = small_texts(loc, pg)
                 if len(small) > MAX_PER_PAGE:
-                    why = "第%d页有 %d 处小字，超过 %d 处不画框（请在 problem 里用「」引用要指出的文字）" % (pg, len(small), MAX_PER_PAGE)
+                    failure = "第%d页有 %d 处小字，超过 %d 处不画框（请在 problem 里用「」引用要指出的文字）" % (pg, len(small), MAX_PER_PAGE)
                     continue
                 for i in small:
                     placed.setdefault(pg, []).append((text_box(loc.texts[i], pad), loc.texts[i].get("t"), "small"))
@@ -530,13 +585,15 @@ def build(facts, report, skip_pages=(), pad=28, total_pages=0, page_boxes=None):
                 for box, label, _ti in loc.slot_boxes(pg, CLAUSE_FIELDS[ck], pad):
                     placed.setdefault(pg, []).append((box, label, "slot"))
             if not placed:
-                why = "右侧信息栏里找不到「%s」栏位" % "/".join(CLAUSE_FIELDS[ck][:3])
+                failure = "右侧信息栏里找不到「%s」栏位" % "/".join(CLAUSE_FIELDS[ck][:3])
 
         if not placed:
-            skipped.append((idx, why or "该页找不到可定位的文字或栏位"))
+            skipped.append((idx, failure or "该页找不到可定位的文字或栏位"))
             continue
-        if why:                         # 部分页标上了、部分页没标：把没标的原因也记下来
-            skipped.append((idx, why + "（其余页已标）"))
+        missing = [pg for pg in pages if pg not in placed]
+        if missing:
+            skipped.append((idx, "第%s页未找到可定位文字（其余页已标，需人工定位）"
+                            % "、".join(str(p) for p in missing)))
         for pg, lst in placed.items():
             for k, (box, label, via) in enumerate(lst):
                 one = dict(base)
@@ -563,12 +620,20 @@ def small_texts(loc, pg, max_h=60):
 
 
 def _page_of_box(b, page_boxes):
-    """按中心点找框所在页。"""
+    """按框确定所属页：优先中心所在页，其次选与页框重叠面积最大的页；无交集返回 None。"""
+    if not b or len(b) != 4:
+        return None
     cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+    best, best_key = None, None
     for p, pb in page_boxes.items():
         if pb[0] <= cx <= pb[2] and pb[1] <= cy <= pb[3]:
             return int(p)
-    return None
+        iw = min(b[2], pb[2]) - max(b[0], pb[0])
+        ih = min(b[3], pb[3]) - max(b[1], pb[1])
+        inter = max(iw, 0.0) * max(ih, 0.0)
+        if inter > 0 and (best_key is None or inter > best_key):
+            best, best_key = p, inter
+    return int(best) if best is not None else None
 
 
 def _boxes_overlap(a, b):

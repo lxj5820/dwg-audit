@@ -2,7 +2,10 @@
 """打包 dwg-audit 为可分发的 zip。
 
 用法:
-    python tools/package_skill.py [输出目录] [--wrapped] [--no-vendor]
+    python tools/package_skill.py [输出目录] [--wrapped] [--no-vendor] [--pubkey <公钥或密钥文件>]
+
+--pubkey 会把公钥写进包内 manifest.json 的 update.public_key（并要求 update.verify=required），
+是现有安装恢复自动验签的迁移前提，见 docs/UPDATE_SECURITY.md。
 
 布局:
     · 默认裸根（bare）：SKILL.md 直接位于 zip 第一层，符合技能包通用形态，
@@ -26,9 +29,14 @@ import zipfile
 SKILL_NAME = "dwg-audit"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "release"}
+EXCLUDE_DIRS = {"__pycache__", ".git", ".idea", ".vscode", "release",
+                 ".pytest_cache", ".github", "dist", "tmp", "work_tmp",
+                 "img", "ole", "raw", "visual"}
 EXCLUDE_FILES = {"_user_meta.json", "Thumbs.db", ".DS_Store", ".gitignore"}
-EXCLUDE_ROOT_FILES = {"README.md"}
+EXCLUDE_ROOT_FILES = {"README.md", "facts.json", "facts_summary.json",
+                           "pages_analysis.json", "cabinets.json", "voids.json",
+                           "ole_pages.json", "marks.json", "view-integrity.json",
+                           "view-integrity.md", "report.json", "report.html"}
 EXCLUDE_EXT = (".pyc", ".pyo", ".bak", ".zip", ".log")
 LITE_VENDOR_KEEP = {"vendor.json"}
 
@@ -47,10 +55,12 @@ def bundle_kind(with_vendor=True):
     return "full" if with_vendor else "lite"
 
 
-def manifest_bytes_for_bundle(path, with_vendor):
+def manifest_bytes_for_bundle(path, with_vendor, pubkey=None):
     """按打包类型改写 manifest.json 的 bundle 元数据，其余字段原样保留。
 
     lite 包必须自报 bundle.kind=lite，否则 update_skill 无法识别并自动换成完整版。
+    pubkey 给定时把规范化后的公钥写进 update.public_key 并显式要求验签，
+    这样客户端升级一次后就能固定公钥、恢复自动验签（迁移方式见 docs/UPDATE_SECURITY.md）。
     """
     with open(path, encoding="utf-8") as fh:
         obj = json.load(fh)
@@ -61,6 +71,22 @@ def manifest_bytes_for_bundle(path, with_vendor):
     if not with_vendor:
         bundle["vendor"] = []
     obj["bundle"] = bundle
+    if pubkey:
+        import base64 as _b64
+
+        import manifest_crypto as mc
+        raw = pubkey
+        expanded = os.path.expanduser(pubkey)
+        if os.path.isfile(expanded):
+            with open(expanded, encoding="utf-8") as fh:
+                raw = fh.read()
+        pub_b64 = _b64.b64encode(mc.parse_public_key(raw)).decode("ascii")
+        upd = obj.get("update")
+        if not isinstance(upd, dict):
+            upd = {}
+        upd["public_key"] = pub_b64
+        upd.setdefault("verify", "required")
+        obj["update"] = upd
     return (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -91,7 +117,17 @@ def main():
     args = sys.argv[1:]
     with_vendor = "--no-vendor" not in args
     wrapped = "--wrapped" in args
-    args = [a for a in args if a not in ("--no-vendor", "--wrapped")]
+    pubkey = None
+    cleaned = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--pubkey" and i + 1 < len(args):
+            pubkey = args[i + 1]
+            i += 2
+            continue
+        cleaned.append(args[i])
+        i += 1
+    args = [a for a in cleaned if a not in ("--no-vendor", "--wrapped")]
     outdir = os.path.abspath(args[0]) if args else os.path.dirname(ROOT)
     os.makedirs(outdir, exist_ok=True)
 
@@ -109,7 +145,7 @@ def main():
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for full, rel in files:
             if rel == "manifest.json":
-                zf.writestr(prefix + rel, manifest_bytes_for_bundle(full, with_vendor))
+                zf.writestr(prefix + rel, manifest_bytes_for_bundle(full, with_vendor, pubkey))
             else:
                 zf.write(full, prefix + rel)
 
@@ -123,6 +159,7 @@ def main():
         "version": version,
         "layout": "wrapped" if wrapped else "bare",
         "vendor": with_vendor,
+        "public_key_pinned": bool(pubkey),
         "files": len(files),
         "mb": round(os.path.getsize(zip_path) / 1048576, 2),
         "sha256": h.hexdigest(),

@@ -2,8 +2,8 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.5.0
-updated: 2026-12-16
+version: 2.5.1
+updated: 2026-12-17
 author: 薛健
 category: office
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -14,7 +14,7 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 
 # DWG 深化图纸验收
 
-> 版本 **2.4.2** · 变更见 `CHANGELOG.md`
+> 版本 **2.5.1** · 变更见 `CHANGELOG.md`
 
 把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
 
@@ -58,6 +58,12 @@ python tools/visual_verify.py "<工作目录>" --auto
 
 # 写完 report.json 后，一条命令出报告：校验 report.json → 自动标注 → 画框 → 出 HTML
 python workflow/report.py "<工作目录>" --out "<输出>.html"
+# 对外分享：明确选用脱敏版（默认输出 report_redacted.html，不覆盖完整版）
+python workflow/report.py "<工作目录>" --redact --out "<输出>.html"
+# 声明本次审核模型（写入 review_provenance.json，报告顶部显示「审核模型」；不声明且无记录则显示「未记录」）
+python workflow/report.py "<工作目录>" --out "<输出>.html" --review-model "你的模型名" --review-version "已有版本"
+# 外部审图结果（真实返回的 model / model_version）；多个模型可重复 --review-model；纯规则机检用 --review-rule-only
+python workflow/report.py "<工作目录>" --review-model "审图模型" --review-result "external/visual_result.json"
 
 # 单独校验 report.json（铁律、红线编号、分数一致性、overrides[] 与 policy_overrides[] 留痕）
 python tools/validate_report.py "<工作目录>"
@@ -75,8 +81,12 @@ python tools/update_skill.py --update --yes   # 备份 → 换目录 → 失败�
 python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.failed-（不联网）
 ```
 
-常用参数：`--engine cadcraft|oda`、`--keep-ole`（不剥离）、`--resume`（跳过已有产物断点续跑）、`--force "客户姓名"`（分页锚点）、
-`--frames "x0,y0,x1,y1;..."`（手工给页框，最后手段）、`--overrides-dir <目录>`、`--no-overrides`、`--as-of YYYY-MM-DD`。
+常用参数：`--engine cadcraft|oda`、`--keep-ole`（不剥离）、`--resume`（按 `run_manifest.json` 校验输入/参数/上游产物/版本后才复用；旧目录无清单会重跑）、`--force "客户姓名"`（分页锚点）、
+`--frames "x0,y0,x1,y1;..."`（手工给页框，最后手段）、`--overrides-dir <目录>`、`--no-overrides`、`--as-of YYYY-MM-DD`、`--redact`（对外脱敏版，仅 `workflow/report.py` / `tools/build_html.py`）、
+`--review-model "名称" [--review-version "版本"]`（可重复）、`--review-result <外部结果.json>`、`--review-provenance <来源.json>`、`--review-rule-only`。
+`run_all.py` / `report.py` / `build_html.py` 都接受上述审核模型参数；报告顶部区分「调用方声明」与「外部返回」，多个模型逐个列出。来源记录绑定当前图纸（名称+内容哈希）：同一目录换图后旧模型记录不沿用，新图未声明显示「未记录」，有新声明或外部返回按本次显示，同图有效 `--resume` 仍复用并保留记录。换模型或换图而 `report.json` 未重新判定时默认拒绝出报告（确认只是补录/更正记录才加 `--allow-stale-report`），被拒绝的模型变更不写入来源、不污染旧报告，无参数重试仍按原模型成功。
+
+**两类报告（默认内部完整版）**：默认 `report.html` 保留全部原图页、OLE 位图与原文，顶部带「敏感信息提示」，工作目录同时生成 `SENSITIVE_NOTICE.txt` 说明留存边界（不自动删除任何记录）。`--redact` 明确生成对外脱敏版：正文替换已知敏感字段、联系方式、订单/证件号码、文件标识、审批人与非通用图纸原文；原图矢量页（文字已转轮廓）、标注图、OLE 位图、复核截图无法可靠脱敏，全部省略并在顶部提示；保留审核模型标签、审核结论/明细和由坐标生成的空白问题位置示意，写出前做残留自检。脱敏不能保证识别所有自由文本，对外发送前仍需人工复核。
 
 > **审图读取建议**：判定红线时优先读取精简版 `facts_summary.json` 与 `cabinets.json`，仅在需要核对某页原始文字坐标时再查阅完整 `facts.json`。遇到信息栏配对为空、视图缺失（含 `door_assumed: true` 需确认是否真带门）或联系方式归属存疑时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 并结合视觉复核，降低纯文本误判。
 
