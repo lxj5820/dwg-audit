@@ -41,6 +41,70 @@ EXPECTED_GROUP_MAX = {"A": 25, "B": 35, "C": 15, "D": 20, "E": 5}
 EXPECTED_E_SUBITEM_MAX = {"E2": 1.0, "E3": 2.0, "E4": 2.0}
 
 
+# 审图模型自由撰写评分说明。只拦明确的分段求和判据，不改分，也不按差值大小豁免。
+_DIM_NUMBER = r"\d{1,7}(?:\.\d{1,4})?(?:mm|毫米)?"
+_DIM_ADD = rf"{_DIM_NUMBER}(?:[+＋]{_DIM_NUMBER})+"
+_DIM_EQUATION = re.compile(
+    rf"{_DIM_NUMBER}[=＝≠]{_DIM_ADD}|{_DIM_ADD}(?:[=＝≠]|不等于|相差|差|缺|较){_DIM_NUMBER}", re.I)
+_DIM_SUM_JUDGMENT = re.compile(
+    r"(?:内空|净空|分段|分格|各段|分尺寸|尺寸链)[^，,]{0,12}?(?<!不)(?:之和|相加|加总|合计|累加|求和|总和)"
+    r".{0,24}?(?:总尺寸|总体尺寸|总[宽长高深]|外尺寸|不符|不一致|不等|不足|不闭合|对不上|[差缺少短]\d|≠)"
+    r"|(?:尺寸链|内空链|分段链|水平链|竖向链|高度链).{0,12}?(?:不闭合|未闭合|无法闭合|不封闭|差\d|缺\d)"
+    r"|(?<!\d)18(?:mm|毫米)?板(?:件尺寸|厚度?|件厚度)(?:留空|未标注?|漏标|空白)[,，]?(?:扣[分\d]|降档|需补标)",
+    re.I
+)
+
+
+def _has_dimension_sum(text, dimension_context):
+    for part in re.split(r"[。；;\n]", text):
+        part = re.sub(r"\s+", "", part)
+        # 允许说明规则已停用，不能把三视图直接标注的差值当作分段差额。
+        if re.search(r"(?:不再|无需|不要求|取消|不检查|不核对|不校验|不验算|严禁).{0,8}(?:内空|净空|分段|尺寸链)"
+                     r"|(?:求和|之和|相加|尺寸链).{0,16}已(?:取消|停用)", part):
+            continue
+        if _DIM_SUM_JUDGMENT.search(part):
+            return True
+        # 识别「625+...=1437 较1527缺90」「928=40+888」等旧写法，避开分值加法。
+        if "+" not in part and "＋" not in part:
+            continue
+        if dimension_context or re.search(r"内空|净空|分段|尺寸|总[宽长高深]|[宽高深]链|俯视|立面|侧视|结构图|剖面", part):
+            for match in _DIM_EQUATION.finditer(part):
+                if (re.search(r"\d{3}|mm|毫米", match[0], re.I)
+                        or re.search(r"(?:内空|净空|分段|尺寸链|总尺寸|总[宽长高深])(?:尺寸|为|[:：])?$", part[:match.start()])):
+                    return True
+    return False
+
+
+def _check_dimension_sums(data, errors):
+    """仅校验报告结论与评分依据。保留原图文字、定位锚点和历史改判记录。"""
+    def scan(path, value, dimension_context=False):
+        if isinstance(value, str):
+            if _has_dimension_sum(value, dimension_context):
+                errors.append(f"{path} 仍有内空求和或因板厚留空扣分的判定。只核对三视图对应总尺寸，"
+                              "18 mm 板厚允许留空。请去除该依据并重新核算受影响的评分。")
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                scan(f"{path}[{i}]", v, dimension_context)
+        elif isinstance(value, dict):
+            for key, v in value.items():
+                scan(f"{path}.{key}", v, dimension_context)
+
+    for field in ("line", "manual", "page_notes"):
+        scan(field, data.get(field))
+    for section, fields in (("scores", ("note", "items")), ("redlines", ("name", "evidence", "fix")),
+                            ("issues", ("clause", "problem", "fix"))):
+        records = data.get(section)
+        if not isinstance(records, list):
+            continue
+        for i, record in enumerate(records):
+            if not isinstance(record, dict):
+                continue
+            label = str(record.get("clause") or record.get("name") or "").strip()
+            is_dim = bool(re.match(r"^(?:[BD]|R17)", label, re.I))
+            for field in fields:
+                scan(f"{section}[{i}].{field}", record.get(field), is_dim)
+
+
 def _extract_pages(text):
     """从中文页码描述中提取页码集合，如 '第1–3页、第5页' -> {1, 2, 3, 5}。"""
     if not isinstance(text, str):
@@ -313,6 +377,8 @@ def validate(outdir, report_path=None, strict=False):
     score = data.get("score")
     if not isinstance(score, (int, float)) or not (0 <= score <= 100):
         errors.append(f"score 必须是 0–100 的数值，当前为: {score!r}")
+
+    _check_dimension_sums(data, errors)
 
     # 2. scores 五组校验
     scores = data.get("scores")

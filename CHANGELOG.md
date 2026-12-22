@@ -1,5 +1,11 @@
 # 版本记录
 
+## 2.5.2 — 2026-12-22 尺寸判定只核三视图总尺寸、板厚留空出图修复
+
+- **尺寸一致性只核对同柜同面三视图的对应总宽、总高和总深**（`tools/audit.py`、`tests/test_regression.py`）。取消内空分段与总尺寸的求和校验及相关扣分，18 mm 板厚允许留空，不补算板厚、不用最长分段冒充总尺寸；缺少可比总尺寸的方向跳过。真实跨视图总尺寸差异仍按原容差提示；手工改写尺寸按图面值比较，空白/占位符不参与；同页 A/B 面隔离，不串面比较。
+- 修复部分板厚标注留空后，因缺少文字坐标导致分页矢量图和视觉复核出图中断的问题（`tools/paginate.py`、`tools/render_pages.py`、`tools/visual_verify.py`）。原尺寸线保留，文字仍为空。
+- 报告口径同步（`standards/redlines.md`、`standards/scoring.md`、`output/report-schema.md`、`workflow/WORKFLOW.md`、`docs/USER_GUIDE.md`、`SKILL.md`、`tools/validate_report.py`）：统一为只核三视图总尺寸，校验器拦截仍写内空求和、尺寸链闭合或「18 mm 板厚留空扣分」的报告说明。主回归 492/492 通过。
+
 ## 2.5.1 — 2026-12-17 六项优化、分页矢量与原字体、报告显示 AI 模型、中文读回编码与回归解释器改进（全量回归 **13 个用例文件全过**，0 失败）：
 
 - **新特性 · 报告显示 AI 模型**（`tools/review_meta.py`、`tools/build_html.py`）：页头「审核模型」标签与统计条「AI 模型」chip 同源展示，区分调用方声明、外部返回、纯规则与未记录；来源绑定图纸名称与内容 SHA-256，无记录显示「未记录」、绝不冒用开发助手模型。`tests/test_report_model.py`（59 项）、`tests/test_model_source_isolation.py`（51 项）。

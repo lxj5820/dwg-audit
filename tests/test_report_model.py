@@ -253,7 +253,7 @@ def test_external_result_and_provenance_file():
               "外部结果返回的模型名/版本如实列出", blk[:500])
         check(vis.count("外部返回") == 2 and vis.count("调用方声明") == 1,
               "调用方声明与外部返回分开标注", vis[:500])
-        check("技能版本 2.5.1" in blk, "展示已有技能版本信息", blk[:500])
+        check("技能版本 2.5.2" in blk, "展示已有技能版本信息", blk[:500])
 
     # 外部结果没有可核实 model 字段 → 报错，不猜（用新工作目录，避免触发换模型守卫）
     d_bad, rp_bad = make_html_fixture("external-bad")

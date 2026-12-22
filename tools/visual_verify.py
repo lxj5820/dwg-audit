@@ -338,6 +338,11 @@ def run(doc, outdir, auto=True, pages=None, crop_modes=None, dpi=200):
     _require_matplotlib()
     if doc is None:
         doc = ezdxf.readfile(dxf_path)
+    if __package__:
+        from .paginate import prepare_blank_dimensions
+    else:
+        from paginate import prepare_blank_dimensions
+    prepare_blank_dimensions(doc)
     items = []
     for pno, info in sorted(plan.items()):
         bb = page_bboxes[pno]

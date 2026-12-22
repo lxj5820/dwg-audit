@@ -10,6 +10,18 @@ import collections
 import math
 
 
+def prepare_blank_dimensions(doc):
+    """仅为渲染补齐空白标注缺失的文字定位点，不填文字、不改源文件。
+
+    ezdxf 复制标注和计算包围盒时会读取 text_midpoint.z。文字被空格隐藏时
+    该点可能缺失，按标注定义点的对象坐标提供相同标高，保留原尺寸线。
+    """
+    for dim in doc.query("DIMENSION"):
+        dxf = dim.dxf
+        if dxf.text_midpoint is None and (dxf.text or "").isspace() and dxf.defpoint is not None:
+            dxf.text_midpoint = dim.ocs().from_wcs(dxf.defpoint)
+
+
 def _txt(e):
     if e.dxftype() == "TEXT":
         return e.dxf.text.strip()

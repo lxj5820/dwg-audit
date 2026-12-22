@@ -90,9 +90,9 @@ def add_text(msp, text, x, y, h=50.0):
     return t
 
 
-def add_dim(msp, p1, p2, base, angle):
+def add_dim(msp, p1, p2, base, angle, text="<>"):
     """画一条线性标注并立即渲染（渲染后才有 defpoint2/3 与 text_midpoint）。"""
-    dim = msp.add_linear_dim(base=base, p1=p1, p2=p2, angle=angle)
+    dim = msp.add_linear_dim(base=base, p1=p1, p2=p2, angle=angle, text=text)
     dim.render()
     return dim
 
@@ -4967,6 +4967,160 @@ def test_v250_r17_depth_axis():
               and x.get("diff") == 1895.0 for x in cands),
           "R17 宽相等核对检出 depth 轴候选",
           "candidates=%r" % cands)
+
+
+@case
+def test_r17_direct_totals_only():
+    """内空未计板厚，三视图对应总尺寸仍然可比。真实总深差不能被 18 mm 规则吞掉。"""
+    for depth in (800, 802, 818, 820):
+        doc = _r17_doc([(700, 1250, 1527, 928, "A面立面图"),
+                        (700, 2750, 1527, 800, "A面俯视图"),
+                        (2950, 1250, depth, 928, "A面侧视图")])
+        msp = doc.modelspace()
+        # 横向内空留出板件间隔，没有标注板厚。竖向局部尺寸也不要求凑足总高。
+        for x, w in ((718, 625), (1361, 625), (2004, 167), (2189, 20)):
+            add_dim(msp, (x, 1250), (x + w, 1250), (x, 1200), 0)
+        for y, h in ((1250, 40), (1308, 381), (1707, 393), (2118, 60)):
+            add_dim(msp, (700, y), (700, y + h), (760, y), 90)
+        d = workdir("r17-openings")
+        c, s = _r17_check(doc, d)
+        values = {k["axis"]: sorted(k["values"].values()) for k in c["checks"]}
+        check(values == {"width": [1527, 1527], "height": [928, 928], "depth": [800, depth]},
+              "R17 只比较三视图直接标注的宽高深，侧视深 %d" % depth, repr(values))
+        if depth <= 802:
+            check(c["ok"] and not c["candidates"] and not s[0].get("candidates"),
+                  "内空缺少板厚且总尺寸在容差内，不出任何差额提示（%d）" % depth, repr(s))
+        else:
+            check([(k["axis"], k["diff"], k["level"]) for k in c["candidates"]]
+                  == [("depth", depth - 800, "提示")] and s[0]["verdict"] == "need_confirm",
+                  "跨视图真实总深差 %d mm 仍需复核" % (depth - 800), repr(s))
+    for file in ("facts.json", "facts_summary.json"):
+        with open(os.path.join(d, file), encoding="utf-8") as fh:
+            policy = json.load(fh)["scope"].get("dimension_check", "")
+        check("三视图" in policy and "不求和" in policy and "不扣分" in policy,
+              "%s 带出尺寸核对及评分口径" % file, policy)
+
+
+@case
+def test_r17_visible_dimension_text():
+    """同样的几何跨度，直接标出的数字不同则提示，空白或占位符不参与。"""
+    for text, expected in (("820", [20]), ("820 mm", [20]), ("-", []), (" ", [])):
+        doc = _r17_doc([(700, 2750, 1527, 800, "俯视图")])
+        msp = doc.modelspace()
+        add_text(msp, "侧视图", 3350, 2258)
+        add_dim(msp, (2950, 1250), (2950, 2178), (2990, 1250), 90)
+        add_dim(msp, (2950, 1250), (3750, 1250), (2950, 1150), 0, text=text)
+        c, s = _r17_check(doc, workdir("r17-visible"))
+        check([k["diff"] for k in c["candidates"]] == expected
+              and s[0]["checked_axes"] == (["depth"] if expected else []),
+              "侧视跨度 800，按图面标注 %r 核对总深" % text, repr(c))
+
+
+@case
+def test_r17_no_inferred_total():
+    """没有总尺寸时，不能取最大一段、反推板厚或把隐藏数值当总尺寸。"""
+    doc = _r17_doc([(700, 2750, 1527, 800, "俯视图"),
+                    (2950, 1250, 800, 928, "侧视图")])
+    msp = doc.modelspace()
+    add_text(msp, "立面图", 1450, 2258)
+    add_dim(msp, (700, 1250), (700, 2178), (740, 1250), 90)
+    # 最长分段覆盖超过 70%，但仍非总宽。18 板件以 DXF 空格隐藏。
+    for x, w in ((718, 1145), (1863, 18), (1881, 328)):
+        add_dim(msp, (x, 1250), (x + w, 1250), (x, 1200), 0, text=" " if w == 18 else "<>")
+    for hidden in (False, True):
+        if hidden:
+            add_dim(msp, (700, 1250), (2227, 1250), (700, 1150), 0, text=" ")
+        c, s = _r17_check(doc, workdir("r17-segments"))
+        check(not c["candidates"] and s[0].get("checked_axes") == ["depth", "height"]
+              and all(v["overall_w"] is None for v in c["views"] if v["view_type"] == "立面图"),
+              "总宽%s时跳过该方向，仍核对高深" % ("隐藏" if hidden else "未标"), repr(c))
+
+    # 俯视只有两段内空，不能从多深分支重新引入局部尺寸。
+    doc = _r17_doc([(2950, 1250, 800, 928, "侧视图")])
+    msp = doc.modelspace()
+    add_text(msp, "俯视图", 1450, 3630)
+    add_dim(msp, (700, 2750), (2227, 2750), (700, 2650), 0)
+    for y, h in ((2768, 410), (3196, 336)):
+        add_dim(msp, (700, y), (700, y + h), (740, y), 90)
+    c, s = _r17_check(doc, workdir("r17-split-depth"))
+    check(c["checks"] == [] and not c["candidates"] and s[0]["checked_axes"] == [],
+          "无可比总深时不把内空分段当作多深柜的备选深度", repr(c))
+
+    doc = _r17_doc([(700, 2750, 1527, 800, "A面俯视图"),
+                    (2950, 1250, 820, 928, "B面侧视图"),
+                    (700, 1250, 1427, 928, "A面立面图")])
+    c, s = _r17_check(doc, workdir("r17-face"))
+    check(s[0]["checked_axes"] == ["width"] and
+          [(k["axis"], k["diff"]) for k in c["candidates"]] == [("width", 100)],
+          "只比较 A 面对应总宽，不混入 B 面侧视尺寸", repr(s))
+
+
+@case
+def test_blank_board_dimension_render():
+    """隐藏板厚文字且没有文字中点时，分页和视觉复核都要保留原线条与空白。"""
+    import render_pages
+    import visual_verify
+
+    d = workdir("blank-board")
+    src = os.path.join(d, "drawing.dxf")
+    doc = new_doc()
+    add_page(doc)
+    add_dim(doc.modelspace(), (700, 1200), (718, 1200), (700, 1100), 0, text=" ")
+    add_dim(doc.modelspace(), (718, 1200), (1343, 1200), (718, 1100), 0, text="")
+    doc.saveas(src)
+    box = (0, 0, PAGE_W, PAGE_H)
+    write_pages(d, [box])
+    try:
+        rendered = render_pages._doc(src)
+        board, opening = rendered.modelspace().query("DIMENSION")
+        parts = list(board.virtual_entities())
+        check(any(e.dxftype() == "LINE" for e in parts)
+              and not any(e.dxftype() in ("TEXT", "MTEXT") for e in parts)
+              and audit._dim_geom(board)["value"] is None and audit._dim_geom(opening)["value"] == 625,
+              "空格隐藏的 18 板厚保留尺寸线，空串自动尺寸照常参与核对")
+        img = os.path.join(d, "img")
+        render_pages._render_page((src, img, 1, list(range(len(rendered.modelspace()))), box))
+        check(all(os.path.getsize(os.path.join(img, "page1%s.svg" % suffix)) > 0
+                  for suffix in ("", "_night", "_blue")), "板厚留空可生成三套分页矢量图")
+        with contextlib.redirect_stdout(io.StringIO()):
+            visual_verify.run(None, d, auto=False, pages=[1], dpi=72)
+        check(os.path.getsize(os.path.join(d, "visual", "page1_full.png")) > 0,
+              "板厚留空可生成复核图")
+        original = ezdxf.readfile(src).modelspace().query("DIMENSION")[0]
+        check(original.dxf.text == " " and original.dxf.text_midpoint is None, "渲染未回写原图")
+    finally:
+        render_pages._DOCS.pop(src, None)
+
+
+@case
+def test_no_opening_sum_in_report():
+    d = workdir("no-opening-sum")
+
+    def validate(data):
+        with open(os.path.join(d, "report.json"), "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        return validate_report.validate(d)[0]
+
+    data = _report()
+    data["scores"][1]["note"] = "B2 结构图顶部链 625+625+167+20=1437 较 1527 缺 90"
+    data["scores"][3]["note"] = "内空尺寸之和与总宽不一致，扣 D2"
+    data["issues"] = [{"clause": "D5", "where": "第1页", "sev": "提示", "problem": "尺寸链不闭合"}]
+    data["manual"] = ["请核对内空相加是否等于总尺寸"]
+    data["line"] = "18 mm 板厚未标，扣 2 分"
+    data["page_notes"] = {"1": ["立面图 928=40+888，闭合"]}
+    errors = validate(data)
+    for path in ("line", "scores[1].note", "scores[3].note", "issues[0].problem", "manual[0]", "page_notes.1[0]"):
+        check(any(path in err and "求和" in err for err in errors),
+              "报告校验拦截 %s 中的内空求和判定" % path, repr(errors))
+
+    data = _report()
+    data["scores"][1]["note"] = "分段尺寸标注到位，B1 至 B5 满分 7+8+8+9+3=35。内空不求和，三视图总宽一致。"
+    data["scores"][3]["note"] = "内空已分别标注，不要求内空之和等于总宽。另一处切角未标。"
+    data["issues"] = [{"clause": "R17", "where": "第1页", "sev": "提示",
+                       "problem": "俯视总深 800 与侧视总深 820 相差 20 mm", "fix": "核对基准"}]
+    data["manual"] = ["门和内空标在内侧，总尺寸标在外侧，18 mm 板厚允许留空"]
+    errors = validate(data)
+    check(not errors, "报告允许三视图真实差异、独立标注检查及正常分值加法", repr(errors))
 
 
 # --------------------------------------------------------------------------

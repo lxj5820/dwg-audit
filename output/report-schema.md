@@ -48,7 +48,7 @@
       "problem": "订单编号为空，无法对应简道云单号", "fix": "填简道云订单编号" }
   ],
   "page_notes": { "1": ["第1页上方备料说明写在图框外"], "2": [] },
-  "manual": ["PDF 是否以 monochrome.ctb 输出", "尺寸内外口径是否统一"],
+  "manual": ["PDF 是否以 monochrome.ctb 输出", "门或内空标注是否在内侧、总尺寸是否在外侧"],
   "policy_overrides": [
     {
       "id": "OVR-2026-EXAMPLE",
@@ -85,6 +85,7 @@
   - **R16 的证据只写名称问题**：`"evidence": "五金「抽轨：海福乐全拉托底轨」在内置产品库中无对应（最接近「托底反弹轨全拉350mm（DTC）」/「托底反弹轨全拉360mm（百隆）」）；或「铰链：悍高」（跨类品牌，悍高仅在米箱类供货）；其余五金名称一致"`。拉手 / 衣通 / 挂衣钩（`policy: "hint"`）只写入 `issues[]`（`sev: "提示"`），不得写入 R16 `redlines[]`；五金规格不强制审核、不生成提示；客户自购（`external`）直接放行无提示。
   - R16 的 `fix` 直接抄 `key_info["五金"].items[].suggest`，写「按产品库名称改为 …」，不要写"请整改"。
 - **停用条款禁写（v2.4.1）**：`R8`、`R14`（模板日期标记）与 `E1`（字高审核）均已正式停用，**禁止写入 `redlines[]`、`issues[]` 或 `scores[E].items`**，`validate_report.py` 会直接报错拦截。
+- **尺寸一致性只写同柜同面三视图的对应总尺寸**。例如「俯视总深 800 mm，侧视总深 820 mm，需确认基准是否相同」。18 mm 板厚允许留空。禁止在 `scores[].note`、分项、`line`、`redlines[]`、`issues[]`、`page_notes` 或 `manual[]` 中列内空分段加法、闭合结论、补板推算或差额。遇到旧的求和扣分，先重评受影响分项，再更新组分和总分。
 - **三视图总体尺寸核对（R17）只作提示**：`facts.json.view_dim_checks[].candidates`（`verdict: mismatch` / `need_confirm`）是机检候选，**不得写入 `redlines[]`**；`mismatch` 写入 `manual[]` 或 `issues[].sev: "提示"` 供人工复核，`need_confirm` 一律转人工/视觉复核，不据此扣 B/D 组分数。
 - **图框插入缩放（A1）不是红线**：`template.scale_exceeded_pages` / `non_uniform_scale_pages` 只作 A1 扣分/人工复核提示；若经 `A1.max_frame_scale` 特批放宽上限，须将对应 `override_id` 写入 `policy_overrides[]`（`clauses` 含 `A1`）并在 `line` 中注明。
 - `issues[]`：`sev` 取值 `致命` / `严重` / `一般` / `提示`；`clause` 写条款号；`problem` 说现象，`fix` 给可执行改法。
@@ -99,7 +100,7 @@
   报告会据此把问题分发到对应页的页脚；写成「全部 2 页」这种没有数字的，就分发不出去，
   页面上看不到 —— 只有真的全篇命中才用「全部页」，且应同时给出 `pages` 数组。
 - `page_notes`：按页号补充黄条提示，用于「本页专属问题」，没有就不写。
-- `manual[]`：机检覆盖不到的项。至少包含 PDF 打印样式、尺寸内外口径、视图完整性语义（含 `door_assumed` 的柜与 `unassigned_pages` 无图纸名称页）、未加载产品库时的五金名称终核。
+- `manual[]`：机检覆盖不到的项。至少包含 PDF 打印样式、内外标注位置、视图完整性语义（含 `door_assumed` 的柜与 `unassigned_pages` 无图纸名称页）、未加载产品库时的五金名称终核。
   R8、R14 与 E1 已停用，五金规格不强制审核，均不要写入。注意 `build_html.py` 目前不渲染这一节，字段仍可保留供追溯。
 
 ## 写作要求

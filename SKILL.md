@@ -2,8 +2,8 @@
 name: dwg-audit
 display_name: 深化图纸验收
 display_name_en: DWG Shop Drawing Audit
-version: 2.5.1
-updated: 2026-12-17
+version: 2.5.2
+updated: 2026-12-22
 author: 薛健
 category: office
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
@@ -14,7 +14,7 @@ description_en: "Audits detailed (shop) drawing DWG files against the internal S
 
 # DWG 深化图纸验收
 
-> 版本 **2.5.1** · 变更见 `CHANGELOG.md`
+> 版本 **2.5.2** · 变更见 `CHANGELOG.md`
 
 把一份深化图纸 DWG 变成一份可交付的验收报告：分数、红线命中、逐页矢量预览、OLE 嵌入对象、问题明细与修改意见，产出**单文件 HTML**。
 
@@ -89,6 +89,8 @@ python tools/update_skill.py --clean-only     # 只清理遗留的 .bak-/.old-/.
 **两类报告（默认内部完整版）**：默认 `report.html` 保留全部原图页、OLE 位图与原文，顶部带「敏感信息提示」，工作目录同时生成 `SENSITIVE_NOTICE.txt` 说明留存边界（不自动删除任何记录）。`--redact` 明确生成对外脱敏版：正文替换已知敏感字段、联系方式、订单/证件号码、文件标识、审批人与非通用图纸原文；原图矢量页（文字已转轮廓）、标注图、OLE 位图、复核截图无法可靠脱敏，全部省略并在顶部提示；保留审核模型标签、审核结论/明细和由坐标生成的空白问题位置示意，写出前做残留自检。脱敏不能保证识别所有自由文本，对外发送前仍需人工复核。
 
 > **审图读取建议**：判定红线时优先读取精简版 `facts_summary.json` 与 `cabinets.json`，仅在需要核对某页原始文字坐标时再查阅完整 `facts.json`。遇到信息栏配对为空、视图缺失（含 `door_assumed: true` 需确认是否真带门）或联系方式归属存疑时，运行 `python tools/visual_verify.py "<工作目录>" --auto` 导出高清 PNG 并结合视觉复核，降低纯文本误判。
+
+**尺寸一致性只核对三视图。** 同柜、同面、同基准下，只比较各视图直接标出的总宽、总高、总深。18 mm 板件厚度允许留空。不得把内空或分段尺寸相加与总尺寸比较，也不得补算板厚。评分、复核和报告均执行此规则，缺少可比总尺寸就跳过该方向。
 
 ## 启动检查（开工前自动静默升级，不打扰用户）
 

@@ -158,7 +158,7 @@ def test_resume_end_to_end_manifest_and_model_change():
                                        "page_analysis", "ole_overlay"},
           "运行清单记录六步", str(list(m1.get("steps", {}))))
     check(m1["source"]["sha256"] == sha(dxf), "清单记录源图纸哈希")
-    check(m1["skill_version"] == "2.5.1", "清单记录技能版本", str(m1.get("skill_version")))
+    check(m1["skill_version"] == "2.5.2", "清单记录技能版本", str(m1.get("skill_version")))
     for sname, st in m1["steps"].items():
         check(bool(st.get("fingerprint")) and isinstance(st.get("inputs"), dict)
               and isinstance(st.get("params"), dict) and isinstance(st.get("versions"), dict)

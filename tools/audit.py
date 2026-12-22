@@ -1284,7 +1284,8 @@ def _compact_view_dims(view_dim_checks):
         row = {"page": c.get("page"), "ok": not cands,
                "verdict": verdict,
                "views": len(c.get("views") or []),
-               "checks": len(c.get("checks") or [])}
+               "checks": len(c.get("checks") or []),
+               "checked_axes": sorted({k["axis"] for k in c.get("checks") or [] if k.get("axis")})}
         if cands:
             row["candidates"] = [
                 {"rule": k.get("rule"), "axis": k.get("axis"),
@@ -1617,10 +1618,17 @@ def _dim_geom(d):
             return None
         tm = getattr(d.dxf, "text_midpoint", None)
         text = (float(tm.x), float(tm.y)) if tm is not None else pts[0]
-        value = float(d.get_measurement())
+        # 空串和 <> 表示自动标注。手工改为明确数值时以图面文字为准。
+        # 空格隐藏文字，其他不可读的替代文字也不能用几何长度冒充标注值。
+        label = getattr(d.dxf, "text", "") or ""
+        if not label or "<>" in label:
+            value = float(d.get_measurement())
+        else:
+            number = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:mm|毫米)?", label.strip(), re.I)
+            value = float(number[1]) if number else None
     except Exception:
         return None
-    if not value or value <= 1.0:
+    if value is not None and value <= 1.0:
         return None
     p2 = pts[1] if len(pts) > 1 else pts[0]
     p3 = pts[2] if len(pts) > 2 else pts[0]
@@ -1633,9 +1641,10 @@ def _dim_geom(d):
     bx = gx + [text[0]]
     by = gy + [text[1]]
     return {
-        "value": round(value, 1),
+        "value": round(value, 1) if value is not None else None,
         "ori": ori,
         "span": span,
+        "dim_line": round(pts[0][1 if ori == "h" else 0], 1),
         "geom": (min(gx), min(gy), max(gx), max(gy)),
         "bbox": (min(bx), min(by), max(bx), max(by)),
         "text": (round(text[0], 1), round(text[1], 1)),
@@ -1677,6 +1686,26 @@ def _cluster_boxes(boxes, gap):
     for i in range(n):
         groups[find(i)].append(i)
     return [sorted(v) for v in groups.values()]
+
+
+def _overall_candidates(ds):
+    """只允许单条可见标注代表总体尺寸，不能把同线最长一段当成总体。
+
+    看同一标注线的起止位置，不相加、不补板厚。隐藏文字的板件仍可标识
+    分段边界，但其测量值不参与核对。不同标注线独立处理，保留多深柜。
+    """
+    lines = collections.defaultdict(list)
+    for d in ds:
+        lines[d["ori"], d.get("dim_line")].append(d)
+    candidates = []
+    for line in lines.values():
+        lo = min(d["span"][0] for d in line)
+        hi = max(d["span"][1] for d in line)
+        for d in line:
+            a, b = d["span"]
+            if d["value"] is not None and a <= lo + DIM_TOL and b >= hi - DIM_TOL:
+                candidates.append(d)
+    return candidates
 
 
 def _pick_overall(entries, lo, hi):
@@ -1822,9 +1851,6 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
         if best_ci is not None:
             cluster_attach[best_ci].append((best_rank[0], akw, araw))
 
-    def _usable(o):
-        return o if (o and "rejected" not in o) else None
-
     views = []
     for ci, cl in enumerate(raw_clusters):
         gx0, gy0, gx1, gy1 = cl["bbox"]
@@ -1859,14 +1885,15 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
                 is_attachment = True
                 att_kw = att_list[0][1]
 
-        overall_w = _pick_overall([d for d in ds if d["ori"] == "h"], gx0, gx1)
-        overall_h = _pick_overall([d for d in ds if d["ori"] == "v"], gy0, gy1)
+        totals = _overall_candidates(ds)
+        overall_w = _pick_overall([d for d in totals if d["ori"] == "h"], gx0, gx1)
+        overall_h = _pick_overall([d for d in totals if d["ori"] == "v"], gy0, gy1)
         if view_type == "俯视图":
             overall_d = overall_h
-            overall_d_values = _extract_top_depths(ds, gx0, gx1, gy0, gy1, overall_h)
+            overall_d_values = _extract_top_depths(totals, gx0, gx1, gy0, gy1, overall_h)
         elif view_type in ("侧视图", "剖面图"):
             overall_d = overall_w
-            overall_d_values = [overall_d["value"]] if _usable(overall_d) else []
+            overall_d_values = [overall_d["value"]] if overall_d and "rejected" not in overall_d else []
         else:
             overall_d = None
             overall_d_values = []
@@ -1888,6 +1915,44 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
         if att_kw:
             vrec["attachment_kw"] = att_kw
         views.append(vrec)
+
+    # 同柜多面时，未标面的视图不能把 A、B 面串进同一组。单面页保留原有投影配对。
+    faces = {v["face_id"] for v in views if v["face_id"]}
+    by_face = collections.defaultdict(list)
+    for v in views:
+        by_face[v["face_id"] if len(faces) > 1 else None].append(v)
+    checks, candidates = [], []
+    for group in by_face.values():
+        axis_checks, conflicts = _compare_view_totals(page_no, group, page_kitchen_fuzzy)
+        checks.extend(axis_checks)
+        candidates.extend(conflicts)
+
+    if any(c.get("verdict") == "mismatch" for c in candidates):
+        page_verdict = "mismatch"
+    elif candidates:
+        page_verdict = "need_confirm"
+    else:
+        page_verdict = "ok"
+
+    return {
+        "page": page_no,
+        "conclusion": "r17",
+        "verdict": page_verdict,
+        "note": ("R17 三视图总体尺寸核对：只比对应视图直接标注的总尺寸，"
+                 "内空分段不求和。仅核对 checks 所列方向（容差 ±2.0mm），差异只作提示。"),
+        "ok": not candidates,
+        "tolerance": DIM_TOL,
+        "views": views,
+        "checks": checks,
+        "conflicts": candidates,     # 兼容旧字段名
+        "candidates": candidates,
+    }
+
+
+def _compare_view_totals(page_no, views, page_kitchen_fuzzy):
+    """在同一组对应视图内分别比较总宽、总高、总深。"""
+    def _usable(o):
+        return o if (o and "rejected" not in o) else None
 
     # 投影对齐：真实三视图按制图规则对齐——立面/俯视/结构同列上下时 x 向重合（长对正），
     # 立面/结构/剖面并排时 y 向重合（高平齐）。
@@ -2232,26 +2297,7 @@ def _view_dim_check(page_no, page_box, dim_geoms, items, body_ratio=0.78):
                     })
                     candidates.extend(new_cands)
 
-    if any(c.get("verdict") == "mismatch" for c in candidates):
-        page_verdict = "mismatch"
-    elif candidates:
-        page_verdict = "need_confirm"
-    else:
-        page_verdict = "ok"
-
-    return {
-        "page": page_no,
-        "conclusion": "r17",
-        "verdict": page_verdict,
-        "note": ("R17 三视图总体尺寸核对：按几何聚类绑定视图类型与面号，隔离附件小件，"
-                 "执行单页长对正/高平齐/宽相等三轴核对（容差 ±2.0mm）并识别工艺口径差"),
-        "ok": not candidates,
-        "tolerance": DIM_TOL,
-        "views": views,
-        "checks": checks,
-        "conflicts": candidates,     # 兼容旧字段名
-        "candidates": candidates,
-    }
+    return checks, candidates
 
 
 def _apply_template_overrides(template, merged, record_effect):
@@ -2996,7 +3042,7 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
     dim_layers = collections.Counter(d.dxf.layer for d in dims)
     dim_layers_frame = collections.Counter(d.dxf.layer for d in dims if dim_in_frame(d))
 
-    # 三视图柜体尺寸核对：只看几何，出候选提示（见 _view_dim_check，不直接下红线结论）
+    # 三视图柜体尺寸核对：用几何定位，比较可读总尺寸（只出候选提示）。
     _page_dims = collections.defaultdict(list)
     for _d in dims:
         _g = _dim_geom(_d)
@@ -3109,6 +3155,8 @@ def analyze(doc, path, outpath, pages_json=None, hw_arg=None,
             "text_in_original": len(orig_texts),
             "original_samples": [{"t": t["t"][:40], "x": t["x"], "y": t["y"]}
                                  for t in orig_texts][:20],
+            "dimension_check": ("只核对同柜同面三视图直接标注的对应总宽、总高、总深，缺少可比值就跳过该方向。"
+                                "内空和分段不求和，18 mm 板厚允许留空，不补算、不提示、不扣分。"),
             "font_check": "E1 字高审核已于 v2.4.1 停用（标注/正文/表头字高一律不审）；small_text_body 仅作历史诊断参考",
             "frame_text_count": len(frame_texts),
             "frame_small_text_count": frame_small_count,

@@ -29,7 +29,7 @@ from ezdxf.addons.drawing.config import Configuration, ColorPolicy, BackgroundPo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from paginate import paginate, _txt   # noqa: E402
+from paginate import paginate, _txt, prepare_blank_dimensions  # noqa: E402
 from themes import restyle, fix_size  # noqa: E402
 
 WHITE_CFG = Configuration(background_policy=BackgroundPolicy.WHITE, color_policy=ColorPolicy.COLOR)
@@ -169,7 +169,9 @@ _BBOX_CACHE = None
 
 def _doc(path):
     if path not in _DOCS:
-        _DOCS[path] = ezdxf.readfile(path)
+        doc = ezdxf.readfile(path)
+        prepare_blank_dimensions(doc)
+        _DOCS[path] = doc
     return _DOCS[path]
 
 
